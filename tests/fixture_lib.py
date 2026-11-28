@@ -6,8 +6,15 @@ FIXTURE = os.path.join(HERE, "fixtures", "playlist.json")
 
 
 def envelope(sections):
-    return {"contents": {"tabbedSearchResultsRenderer": {"tabs": [{"tabRenderer": {
-        "content": {"sectionListRenderer": {"contents": sections}}}}]}}}
+    return {
+        "contents": {
+            "tabbedSearchResultsRenderer": {
+                "tabs": [
+                    {"tabRenderer": {"content": {"sectionListRenderer": {"contents": sections}}}}
+                ]
+            }
+        }
+    }
 
 
 def skip_class(text):

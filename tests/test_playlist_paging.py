@@ -14,9 +14,11 @@ import backend  # noqa: E402
 PLID = "PLpagingTest001"
 COOKIE = "SID=test-only; HSID=test-only; SAPISID=test-only-value"
 
-PAGES = [["AAAAAAAAAAA", "BBBBBBBBBBB", "CCCCCCCCCCC"],
-         ["DDDDDDDDDDD", "AAAAAAAAAAA"],
-         ["EEEEEEEEEEE", "FFFFFFFFFFF"]]
+PAGES = [
+    ["AAAAAAAAAAA", "BBBBBBBBBBB", "CCCCCCCCCCC"],
+    ["DDDDDDDDDDD", "AAAAAAAAAAA"],
+    ["EEEEEEEEEEE", "FFFFFFFFFFF"],
+]
 TOKENS = ["tok-page-2", "tok-page-3"]
 EXPECTED = [v for page in PAGES for v in page]
 
@@ -26,7 +28,7 @@ class Resp:
         self._body = body if isinstance(body, bytes) else body.encode("utf-8")
 
     def read(self, *a):
-        return self._body[:a[0]] if a else self._body
+        return self._body[: a[0]] if a else self._body
 
     def __enter__(self):
         return self
@@ -40,13 +42,19 @@ def rows(ids):
 
 
 def live_token(token):
-    return {"continuationItemRenderer": {"continuationEndpoint": {
-        "continuationCommand": {"token": token,
-                                "request": "CONTINUATION_REQUEST_TYPE_BROWSE"}}}}
+    return {
+        "continuationItemRenderer": {
+            "continuationEndpoint": {
+                "continuationCommand": {
+                    "token": token,
+                    "request": "CONTINUATION_REQUEST_TYPE_BROWSE",
+                }
+            }
+        }
+    }
 
 
 class Paged:
-
     def __init__(self, shape):
         self.shape = shape
         self.tokens = []
@@ -58,7 +66,7 @@ class Paged:
         idx = 0
         if token:
             if token not in TOKENS:
-                raise AssertionError("unexpected continuation %r" % token)
+                raise AssertionError(f"unexpected continuation {token!r}")
             idx = TOKENS.index(token) + 1
             self.tokens.append(token)
         self.pages.append(idx)
@@ -69,19 +77,26 @@ class Paged:
         contents = rows(page)
         if self.shape == "live":
             if nxt:
-                contents = contents + [live_token(nxt)]
+                contents = [*contents, live_token(nxt)]
             inner = {"contents": contents}
             if self.pages[-1] == 0:
                 return {"contents": {"musicPlaylistShelfRenderer": inner}}
             return {"continuationContents": {"musicPlaylistShelfContinuation": inner}}
         if self.shape == "live-append":
             if nxt:
-                contents = contents + [live_token(nxt)]
+                contents = [*contents, live_token(nxt)]
             if self.pages[-1] == 0:
                 return {"contents": {"musicPlaylistShelfRenderer": {"contents": contents}}}
-            return {"onResponseReceivedActions": [
-                {"appendContinuationItemsAction": {"continuationItems": contents,
-                                                   "targetId": "VL" + PLID}}]}
+            return {
+                "onResponseReceivedActions": [
+                    {
+                        "appendContinuationItemsAction": {
+                            "continuationItems": contents,
+                            "targetId": "VL" + PLID,
+                        }
+                    }
+                ]
+            }
         shelf = {"contents": contents}
         if nxt:
             shelf["continuations"] = [{"nextContinuationData": {"continuation": nxt}}]
@@ -89,20 +104,29 @@ class Paged:
 
 
 class Stuck:
-
     def __init__(self):
         self.calls = 0
 
     def __call__(self, req, timeout=None):
         self.calls += 1
         page = PAGES[0] if self.calls == 1 else PAGES[1]
-        return Resp(json.dumps({"contents": {"musicPlaylistShelfRenderer": {
-            "contents": rows(page),
-            "continuations": [{"nextContinuationData": {"continuation": "tok-same"}}]}}}))
+        return Resp(
+            json.dumps(
+                {
+                    "contents": {
+                        "musicPlaylistShelfRenderer": {
+                            "contents": rows(page),
+                            "continuations": [
+                                {"nextContinuationData": {"continuation": "tok-same"}}
+                            ],
+                        }
+                    }
+                }
+            )
+        )
 
 
 class Shelfless:
-
     def __call__(self, req, timeout=None):
         return Resp(json.dumps({"alerts": [{"text": "that playlist does not exist"}]}))
 
@@ -115,7 +139,6 @@ def shelf(contents, continuations=None):
 
 
 class OneReply:
-
     def __init__(self, body):
         self.body = body
         self.calls = 0
@@ -139,66 +162,79 @@ class Paging(unittest.TestCase):
         return upstream, read
 
     def test_an_unrecognised_row_renderer_is_unread_not_the_end_of_the_list(self):
-        _, read = self.read_reply(shelf([
-            rows(["AAAAAAAAAAA"])[0],
-            {"musicResponsiveListItemRendererV2": {"videoId": "BBBBBBBBBBB"}}]))
-        self.assertFalse(read["complete"], read)
-        self.assertIn("renderer", read["why"])
+        _, read = self.read_reply(
+            shelf(
+                [
+                    rows(["AAAAAAAAAAA"])[0],
+                    {"musicResponsiveListItemRendererV2": {"videoId": "BBBBBBBBBBB"}},
+                ]
+            )
+        )
+        assert not read["complete"], read
+        assert "renderer" in read["why"]
 
     def test_a_row_without_a_parsable_video_id_is_unread_not_skipped(self):
-        _, read = self.read_reply(shelf([
-            rows(["AAAAAAAAAAA"])[0],
-            {"musicResponsiveListItemRenderer": {"flexColumns": []}}]))
-        self.assertFalse(read["complete"], read)
-        self.assertIn("videoId", read["why"])
+        _, read = self.read_reply(
+            shelf(
+                [rows(["AAAAAAAAAAA"])[0], {"musicResponsiveListItemRenderer": {"flexColumns": []}}]
+            )
+        )
+        assert not read["complete"], read
+        assert "videoId" in read["why"]
 
     def test_an_unknown_continuation_representation_is_not_the_end_of_list(self):
-        upstream, read = self.read_reply(shelf(
-            rows(PAGES[0]), [{"nextContinuationData": {"cursor": "opaque"}}]))
-        self.assertFalse(read["complete"], read)
-        self.assertIn("continuation", read["why"])
-        self.assertEqual(upstream.calls, 1, "the read asked for a page it cannot address")
+        upstream, read = self.read_reply(
+            shelf(rows(PAGES[0]), [{"nextContinuationData": {"cursor": "opaque"}}])
+        )
+        assert not read["complete"], read
+        assert "continuation" in read["why"]
+        assert upstream.calls == 1, "the read asked for a page it cannot address"
 
     def test_a_row_marker_that_is_not_a_page_token_is_not_end_of_list(self):
-        item = {"continuationItemRenderer": {"continuationEndpoint": {
-            "continuationCommand": {"request": "CONTINUATION_REQUEST_TYPE_BROWSE"}}}}
-        _, read = self.read_reply(shelf(rows(PAGES[0]) + [item]))
-        self.assertFalse(read["complete"], read)
+        item = {
+            "continuationItemRenderer": {
+                "continuationEndpoint": {
+                    "continuationCommand": {"request": "CONTINUATION_REQUEST_TYPE_BROWSE"}
+                }
+            }
+        }
+        _, read = self.read_reply(shelf([*rows(PAGES[0]), item]))
+        assert not read["complete"], read
 
     def test_a_repeated_token_cannot_spin_forever(self):
         upstream = Stuck()
         with mock.patch("urllib.request.urlopen", upstream):
             read = backend.yt_playlist_read(PLID, COOKIE)
-        self.assertEqual(upstream.calls, 2, "the echoed token must end the read, not loop")
-        self.assertEqual(read["entries"], PAGES[0] + PAGES[1])
-        self.assertFalse(read["complete"], "a repeated token proves nothing about the tail")
+        assert upstream.calls == 2, "the echoed token must end the read, not loop"
+        assert read["entries"] == PAGES[0] + PAGES[1]
+        assert not read["complete"], "a repeated token proves nothing about the tail"
 
     def test_legacy_continuations_shape_walks_every_page(self):
         upstream, entries = self.read("legacy")
-        self.assertEqual(entries, EXPECTED)
-        self.assertEqual(upstream.tokens, TOKENS)
-        self.assertEqual(upstream.pages, [0, 1, 2])
+        assert entries == EXPECTED
+        assert upstream.tokens == TOKENS
+        assert upstream.pages == [0, 1, 2]
 
     def test_live_continuation_item_shape_walks_the_same_pages(self):
         upstream, entries = self.read("live")
-        self.assertEqual(entries, EXPECTED)
-        self.assertEqual(upstream.tokens, TOKENS)
-        self.assertEqual(upstream.pages, [0, 1, 2])
+        assert entries == EXPECTED
+        assert upstream.tokens == TOKENS
+        assert upstream.pages == [0, 1, 2]
 
     def test_live_append_continuation_items_shape_walks_the_same_pages(self):
         upstream, entries = self.read("live-append")
-        self.assertEqual(entries, EXPECTED)
-        self.assertEqual(upstream.tokens, TOKENS)
-        self.assertEqual(upstream.pages, [0, 1, 2])
+        assert entries == EXPECTED
+        assert upstream.tokens == TOKENS
+        assert upstream.pages == [0, 1, 2]
 
     def test_a_reply_without_a_shelf_is_not_an_empty_playlist(self):
         upstream = Shelfless()
         with mock.patch("urllib.request.urlopen", upstream):
             entries = backend.yt_playlist_entries(PLID, COOKIE)
             read = backend.yt_playlist_read(PLID, COOKIE)
-        self.assertIsNone(entries)
-        self.assertIsNone(read["entries"])
-        self.assertFalse(read["complete"])
+        assert entries is None
+        assert read["entries"] is None
+        assert not read["complete"]
 
 
 if __name__ == "__main__":

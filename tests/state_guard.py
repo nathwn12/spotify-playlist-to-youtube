@@ -10,7 +10,7 @@ ISOLATION_RC = 3
 
 
 def _fail(msg):
-    print(f"FAIL isolation: {msg}")
+    sys.stdout.write(f"FAIL isolation: {msg}" + "\n")
     raise SystemExit(ISOLATION_RC)
 
 
@@ -47,18 +47,26 @@ def main(argv):
     except Exception as e:  # a backend that cannot import is red, never the gate's
         _fail(f"backend did not import under the scratch root: {type(e).__name__}: {e}")
 
-    escaped = {name: value for name, value in {
-        "STATE": backend.STATE, "LOGF": backend.LOGF,
-        "CREATEDF": backend.CREATEDF, "SETTINGF": backend.SETTINGF,
-        "COOKIEF": backend.COOKIEF, "VAULTF": backend.VAULTF,
-        "WATCHF": backend.WATCHF, "home_dir": backend.home_dir(),
-    }.items() if not _inside(value, scratch)}
+    escaped = {
+        name: value
+        for name, value in {
+            "STATE": backend.STATE,
+            "LOGF": backend.LOGF,
+            "CREATEDF": backend.CREATEDF,
+            "SETTINGF": backend.SETTINGF,
+            "COOKIEF": backend.COOKIEF,
+            "VAULTF": backend.VAULTF,
+            "WATCHF": backend.WATCHF,
+            "home_dir": backend.home_dir(),
+        }.items()
+        if not _inside(value, scratch)
+    }
     if os.path.normcase(os.path.abspath(backend.STATE)) != os.path.normcase(state):
         escaped["STATE"] = f"{backend.STATE} (this run's state dir is {state})"
     if escaped:
         _fail(f"backend would write outside the scratch root: {escaped}")
 
-    sys.argv = [gate] + argv[1:]
+    sys.argv = [gate, *argv[1:]]
     runpy.run_path(gate, run_name="__main__")
     return 0
 

@@ -183,7 +183,7 @@ transfer — every Spotify read, search and write leaves this machine as an HTTP
 `open.spotify.com`, `api-partner.spotify.com` or `music.youtube.com`.
 
 | Route | What it does |
-|---|---|
+| --- | --- |
 | `GET /health` | Liveness for the build smoke test |
 | `GET /api/status` | Live status and the audit trail the watchdog reads |
 | `GET`/`POST /api/settings` | Only `privacy` is persisted; unknown keys are ignored |

@@ -6,6 +6,7 @@ import shutil
 import sys
 import tempfile
 import urllib.request
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -15,8 +16,10 @@ sys.path.insert(0, HERE)
 
 def _isolate_state():
     root = tempfile.mkdtemp(prefix="sp2yt-acceptance-")
-    dirs = {name: os.path.join(root, name)
-            for name in ("appdata", "localappdata", "userprofile", "temp")}
+    dirs = {
+        name: os.path.join(root, name)
+        for name in ("appdata", "localappdata", "userprofile", "temp")
+    }
     try:
         for p in dirs.values():
             os.makedirs(p, exist_ok=True)
@@ -38,7 +41,7 @@ STATE_ROOT = _isolate_state()
 def _drop_scratch():
     shutil.rmtree(STATE_ROOT, ignore_errors=True)
     if os.path.exists(STATE_ROOT):
-        print(f"FAIL cleanup: acceptance scratch survived at {STATE_ROOT}")
+        sys.stdout.write(f"FAIL cleanup: acceptance scratch survived at {STATE_ROOT}" + "\n")
         return False
     return True
 
@@ -52,12 +55,19 @@ import backend  # noqa: E402
 
 def _state_escapes():
     root = os.path.normcase(os.path.abspath(STATE_ROOT)) + os.sep
-    paths = {"STATE": backend.STATE, "LOGF": backend.LOGF,
-             "CREATEDF": backend.CREATEDF, "SETTINGF": backend.SETTINGF,
-             "COOKIEF": backend.COOKIEF, "VAULTF": backend.VAULTF,
-             "WATCHF": backend.WATCHF, "home_dir": backend.home_dir()}
-    escaped = {k: v for k, v in paths.items()
-               if not os.path.normcase(os.path.abspath(v)).startswith(root)}
+    paths = {
+        "STATE": backend.STATE,
+        "LOGF": backend.LOGF,
+        "CREATEDF": backend.CREATEDF,
+        "SETTINGF": backend.SETTINGF,
+        "COOKIEF": backend.COOKIEF,
+        "VAULTF": backend.VAULTF,
+        "WATCHF": backend.WATCHF,
+        "home_dir": backend.home_dir(),
+    }
+    escaped = {
+        k: v for k, v in paths.items() if not os.path.normcase(os.path.abspath(v)).startswith(root)
+    }
     want = os.path.join(os.environ["APPDATA"], "sp2yt")
     if os.path.normcase(os.path.abspath(backend.STATE)) != os.path.normcase(want):
         escaped["STATE"] = f"{backend.STATE} (this run's state dir is {want})"
@@ -70,13 +80,17 @@ class MissingResponse(BaseException):
     """BaseException on purpose: yt_match must not swallow a fixture gap."""
 
 
-def done_counts(added=0, refused=0, skipped=0, unverified=0, duplicate=0,
-                source=None, unique=None):
+def done_counts(added=0, refused=0, skipped=0, unverified=0, duplicate=0, source=None, unique=None):
     total = added + refused + skipped + unverified + duplicate
-    return {"source": total if source is None else source,
-            "unique": total if unique is None else unique,
-            "added": added, "skipped": skipped, "duplicate": duplicate,
-            "unverified": unverified, "refused": refused}
+    return {
+        "source": total if source is None else source,
+        "unique": total if unique is None else unique,
+        "added": added,
+        "skipped": skipped,
+        "duplicate": duplicate,
+        "unverified": unverified,
+        "refused": refused,
+    }
 
 
 class FakeResponse:
@@ -110,14 +124,28 @@ def test_clear():
             backend.RUN["title"] = "Seed Title"
             backend.RUN["phase"] = "done"
             backend.RUN["rows"] = [
-                {"i": 1, "title": "A", "artist": "B", "videoId": "dQw4w9WgXcQ",
-                 "state": "landed", "status": "", "row_seq": 1},
-                {"i": 2, "title": "C", "artist": "D", "videoId": "",
-                 "state": "skipped", "status": "no match", "row_seq": 2},
+                {
+                    "i": 1,
+                    "title": "A",
+                    "artist": "B",
+                    "videoId": "dQw4w9WgXcQ",
+                    "state": "landed",
+                    "status": "",
+                    "row_seq": 1,
+                },
+                {
+                    "i": 2,
+                    "title": "C",
+                    "artist": "D",
+                    "videoId": "",
+                    "state": "skipped",
+                    "status": "no match",
+                    "row_seq": 2,
+                },
             ]
-        backend._persist_incomplete("seedsp", "PLSEED",
-                                    "https://music.youtube.com/playlist?list=PLSEED",
-                                    "Seed Title", 2)
+        backend._persist_incomplete(
+            "seedsp", "PLSEED", "https://music.youtube.com/playlist?list=PLSEED", "Seed Title", 2
+        )
         backend.save_settings({"privacy": "UNLISTED"})
         assert os.path.exists(backend.CREATEDF), "seed created.json missing"
         assert backend._latest_incomplete() is not None, "seed interrupted record missing"
@@ -126,37 +154,47 @@ def test_clear():
         port = srv.server_address[1]
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         try:
-            base = "http://127.0.0.1:%d" % port
+            base = f"http://127.0.0.1:{port:d}"
 
             def get(p):
                 return json.loads(urllib.request.urlopen(base + p, timeout=10).read())
+
             pre = get("/api/run?since=0")
-            assert pre["ok"] and len(pre["rows"]) == 2 and pre["created"] is True, \
-                "seeded run not served"
-            req = urllib.request.Request(base + "/api/reset", data=b"{}",
-                                         headers={"Content-Type": "application/json"})
+            assert pre["ok"], "seeded run not served: not ok"
+            assert len(pre["rows"]) == 2, "seeded run not served: rows"
+            assert pre["created"] is True, "seeded run not served: created"
+            req = urllib.request.Request(
+                base + "/api/reset", data=b"{}", headers={"Content-Type": "application/json"}
+            )
             cleared = json.loads(urllib.request.urlopen(req, timeout=10).read())
-            assert cleared.get("ok"), "reset not ok: %r" % (cleared,)
+            assert cleared.get("ok"), f"reset not ok: {cleared!r}"
             post = get("/api/run?since=0")
             assert post["ok"], "run not ok after clear"
-            assert post["run_id"] == "" and post["rows"] == [], "served rows survived clear"
-            assert post["total"] == 0 and post["declared"] == 0, "served counts survived clear"
-            assert post["created"] is False and not post["url"], "served link survived clear"
+            assert post["run_id"] == "", "served run id survived clear"
+            assert post["rows"] == [], "served rows survived clear"
+            assert post["total"] == 0, "served total survived clear"
+            assert post["declared"] == 0, "served declared count survived clear"
+            assert post["created"] is False, "served created flag survived clear"
+            assert not post["url"], "served link survived clear"
             assert "interrupted" not in post, "interrupted ghost survived clear"
             assert not os.path.exists(backend.CREATEDF), "created.json survived clear"
             fresh = get("/api/run?since=0")
-            assert fresh["rows"] == [] and fresh["run_id"] == "" \
-                and "interrupted" not in fresh, "fresh start after clear not empty"
+            assert fresh["rows"] == [], "fresh start after clear has rows"
+            assert fresh["run_id"] == "", "fresh start after clear has a run id"
+            assert "interrupted" not in fresh, "fresh start after clear not empty"
             assert backend.load_settings().get("privacy") == "UNLISTED", "settings not kept"
         finally:
             srv.shutdown()
             srv.server_close()
-        print("clear: served state empty after reset, fresh start serves nothing, settings kept")
+        sys.stdout.write(
+            "clear: served state empty after reset, fresh start serves nothing, settings kept"
+            + "\n"
+        )
         return None
     except AssertionError as e:
-        return "FAIL clear: %s" % (e,)
+        return f"FAIL clear: {e}"
     except Exception as e:
-        return "FAIL clear: %s: %s" % (type(e).__name__, e)
+        return f"FAIL clear: {type(e).__name__}: {e}"
     finally:
         backend.CREATEDF, backend.SETTINGF = real_created, real_setting
         backend.run_reset()
@@ -181,35 +219,43 @@ def test_cover_wiring():
         port = srv.server_address[1]
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         try:
-            base = "http://127.0.0.1:%d" % port
+            base = f"http://127.0.0.1:{port:d}"
 
             def get(p):
                 return json.loads(urllib.request.urlopen(base + p, timeout=10).read())
+
             pre = get("/api/run?since=0")
-            assert pre["ok"] and pre.get("cover_url") == "https://i.scdn.co/image/seedcover", \
-                "cover_url missing from /api/run: %r" % (pre.get("cover_url"),)
-            req = urllib.request.Request(base + "/api/reset", data=b"{}",
-                                         headers={"Content-Type": "application/json"})
+            assert pre["ok"], "cover_url check: /api/run not ok"
+            assert pre.get("cover_url") == "https://i.scdn.co/image/seedcover", (
+                "cover_url missing from /api/run: {!r}".format(pre.get("cover_url"))
+            )
+            req = urllib.request.Request(
+                base + "/api/reset", data=b"{}", headers={"Content-Type": "application/json"}
+            )
             cleared = json.loads(urllib.request.urlopen(req, timeout=10).read())
-            assert cleared.get("ok"), "reset not ok: %r" % (cleared,)
+            assert cleared.get("ok"), f"reset not ok: {cleared!r}"
             post = get("/api/run?since=0")
             assert post.get("cover_url", "") == "", "cover_url survived clear"
         finally:
             srv.shutdown()
             srv.server_close()
-        page = open(os.path.join(ROOT, "index.html"), encoding="utf-8").read()
+        page = Path(os.path.join(ROOT, "index.html")).read_text(encoding="utf-8")
         assert '<img id="pcover"' in page, "no <img id=pcover> in index.html"
         assert "setCover(r.cover_url" in page, "autoTitle drops cover_url"
         assert "d.cover_url!==undefined" in page, "mergeRun drops cover_url"
         assert 'id="srcx"' in page, "no inline URL-clear button"
-        assert 'clearLocal(true)' not in page and 'clearLocal(false)' not in page, \
-            "keepUrl switch still present — Clear must empty the field"
-        print("cover: served over /api/run, cleared on reset, img+fallback wired")
+        assert "clearLocal(true)" not in page, (
+            "keepUrl(true) still present — Clear must empty the field"
+        )
+        assert "clearLocal(false)" not in page, (
+            "keepUrl(false) still present — Clear must empty the field"
+        )
+        sys.stdout.write("cover: served over /api/run, cleared on reset, img+fallback wired" + "\n")
         return None
     except AssertionError as e:
-        return "FAIL cover: %s" % (e,)
+        return f"FAIL cover: {e}"
     except Exception as e:
-        return "FAIL cover: %s: %s" % (type(e).__name__, e)
+        return f"FAIL cover: {type(e).__name__}: {e}"
     finally:
         backend.CREATEDF, backend.SETTINGF = real_created, real_setting
         backend.run_reset()
@@ -225,47 +271,54 @@ def test_scoped_clear():
     backend.CREATEDF = os.path.join(tmp, "created.json")
     backend.SETTINGF = os.path.join(tmp, "settings.json")
     try:
-        backend._persist_incomplete("AAAA", "PLAAAA",
-                                    "https://music.youtube.com/playlist?list=PLAAAA",
-                                    "Playlist A", 10)
-        backend._persist_incomplete("BBBB", "PLBBBB",
-                                    "https://music.youtube.com/playlist?list=PLBBBB",
-                                    "Playlist B", 20)
+        backend._persist_incomplete(
+            "AAAA", "PLAAAA", "https://music.youtube.com/playlist?list=PLAAAA", "Playlist A", 10
+        )
+        backend._persist_incomplete(
+            "BBBB", "PLBBBB", "https://music.youtube.com/playlist?list=PLBBBB", "Playlist B", 20
+        )
         srv = ThreadingHTTPServer(("127.0.0.1", 0), backend.H)
         port = srv.server_address[1]
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         try:
-            base = "http://127.0.0.1:%d" % port
+            base = f"http://127.0.0.1:{port:d}"
 
             def post_reset(payload):
-                req = urllib.request.Request(base + "/api/reset",
-                                             data=json.dumps(payload).encode(),
-                                             headers={"Content-Type": "application/json"})
+                req = urllib.request.Request(
+                    base + "/api/reset",
+                    data=json.dumps(payload).encode(),
+                    headers={"Content-Type": "application/json"},
+                )
                 return json.loads(urllib.request.urlopen(req, timeout=10).read())
 
             def get_run():
-                return json.loads(urllib.request.urlopen(base + "/api/run?since=0",
-                                                         timeout=10).read())
+                return json.loads(
+                    urllib.request.urlopen(base + "/api/run?since=0", timeout=10).read()
+                )
+
             r = post_reset({"spotify_id": "BBBB"})
-            assert r.get("ok"), "scoped reset not ok: %r" % (r,)
+            assert r.get("ok"), f"scoped reset not ok: {r!r}"
             kept = backend.load_created()
             assert "AAAA" in kept, "unrelated playlist A lost on scoped clear"
             assert "BBBB" not in kept, "playlist B survived its own clear"
-            assert get_run().get("interrupted", {}).get("spotify_id") == "AAAA", \
+            assert get_run().get("interrupted", {}).get("spotify_id") == "AAAA", (
                 "interrupted restore should name the surviving playlist"
+            )
             r = post_reset({})
-            assert r.get("ok"), "unscoped reset not ok: %r" % (r,)
+            assert r.get("ok"), f"unscoped reset not ok: {r!r}"
             assert backend.load_created() == {}, "unscoped reset kept keys"
             assert "interrupted" not in get_run(), "ghost survived unscoped clear"
         finally:
             srv.shutdown()
             srv.server_close()
-        print("scope: box playlist cleared, unrelated playlist kept, empty payload clears all")
+        sys.stdout.write(
+            "scope: box playlist cleared, unrelated playlist kept, empty payload clears all" + "\n"
+        )
         return None
     except AssertionError as e:
-        return "FAIL scope: %s" % (e,)
+        return f"FAIL scope: {e}"
     except Exception as e:
-        return "FAIL scope: %s: %s" % (type(e).__name__, e)
+        return f"FAIL scope: {type(e).__name__}: {e}"
     finally:
         backend.CREATEDF, backend.SETTINGF = real_created, real_setting
         backend.run_reset()
@@ -273,46 +326,57 @@ def test_scoped_clear():
 
 def test_reconcile_present_but_refused():
     try:
-        vids = ["VID%08d" % i for i in range(5)]
+        vids = [f"VID{i:08d}" for i in range(5)]
         entries = list(vids)  # read-back holds every requested copy
-        attempts = {0: "STATUS_FAILED", 1: "STATUS_FAILED",
-                    2: "STATUS_SUCCEEDED", 3: "STATUS_SUCCEEDED", 4: "STATUS_SUCCEEDED"}
+        attempts = {
+            0: "STATUS_FAILED",
+            1: "STATUS_FAILED",
+            2: "STATUS_SUCCEEDED",
+            3: "STATUS_SUCCEEDED",
+            4: "STATUS_SUCCEEDED",
+        }
         ledger = backend._reconcile(vids, entries, attempts)
         landed = sum(1 for e in ledger if e["outcome"] == "landed")
         refused = sum(1 for e in ledger if e["outcome"] == "rejected")
         if landed != len(entries) or refused:
-            return "FAIL reconcile-present: landed=%d refused=%d, want 5/0" % (landed, refused)
-        s = backend._done_summary(done_counts(added=landed, refused=refused, source=5), len(entries))
+            return f"FAIL reconcile-present: landed={landed:d} refused={refused:d}, want 5/0"
+        s = backend._done_summary(
+            done_counts(added=landed, refused=refused, source=5), len(entries)
+        )
         if "landed 5 of 5" not in s or "verified against the playlist (holds 5)" not in s:
-            return "FAIL reconcile-present: done line %r" % (s,)
-        print("reconcile-present: refused-but-present flips to landed, done line verified (holds 5)")
+            return f"FAIL reconcile-present: done line {s!r}"
+        sys.stdout.write(
+            "reconcile-present: refused-but-present flips to landed, done line verified (holds 5)"
+            + "\n"
+        )
         return None
     except Exception as e:
-        return "FAIL reconcile-present: %s: %s" % (type(e).__name__, e)
+        return f"FAIL reconcile-present: {type(e).__name__}: {e}"
 
 
 def test_reconcile_absent_stays_refused():
     try:
-        vids = ["VID%08d" % i for i in range(5)]
+        vids = [f"VID{i:08d}" for i in range(5)]
         entries = vids[:3]  # last two copies never made the read-back
         attempts = {3: "STATUS_FAILED", 4: "STATUS_SUCCEEDED"}
         ledger = backend._reconcile(vids, entries, attempts)
         by = {e["videoId"]: e["outcome"] for e in ledger}
         if by[vids[3]] != "rejected" or by[vids[4]] != "missing":
-            return "FAIL reconcile-absent: %r" % (by,)
+            return f"FAIL reconcile-absent: {by!r}"
         if vids[3] in entries:
             return "FAIL reconcile-absent: refused row present at read-back, must be proven absent"
         landed = sum(1 for e in ledger if e["outcome"] == "landed")
         if landed != len(entries):
-            return "FAIL reconcile-absent: landed=%d, read-back holds %d" % (landed, len(entries))
-        s = backend._done_summary(done_counts(added=landed, refused=1, unverified=1, source=5),
-                                  len(entries))
+            return f"FAIL reconcile-absent: landed={landed:d}, read-back holds {len(entries):d}"
+        s = backend._done_summary(
+            done_counts(added=landed, refused=1, unverified=1, source=5), len(entries)
+        )
         if "holds 3" not in s or "verified against the playlist" not in s:
-            return "FAIL reconcile-absent: done line %r" % (s,)
-        print("reconcile-absent: absent stays refused/missing, done line holds 3")
+            return f"FAIL reconcile-absent: done line {s!r}"
+        sys.stdout.write("reconcile-absent: absent stays refused/missing, done line holds 3" + "\n")
         return None
     except Exception as e:
-        return "FAIL reconcile-absent: %s: %s" % (type(e).__name__, e)
+        return f"FAIL reconcile-absent: {type(e).__name__}: {e}"
 
 
 def test_uncertain_writes_are_never_resent():
@@ -322,15 +386,15 @@ def test_uncertain_writes_are_never_resent():
         real = urllib.request.urlopen
         real_sleep = time.sleep
         real_wait = backend._standby_wait
-        time.sleep = lambda s: None
-        backend._standby_wait = lambda s: None   # the wait between passes is not this check
+        time.sleep = lambda _s: None
+        backend._standby_wait = lambda _s: None  # the wait between passes is not this check
 
         class FakeResp:
             def __init__(self, obj):
                 self._body = obj if isinstance(obj, bytes) else json.dumps(obj).encode()
 
             def read(self, *a):
-                return self._body[:a[0]] if a else self._body
+                return self._body[: a[0]] if a else self._body
 
             def __enter__(self):
                 return self
@@ -347,7 +411,7 @@ def test_uncertain_writes_are_never_resent():
             if "edit_playlist" in url:
                 sends.append(mode["fail"])
                 if mode["fail"] == "timeout":
-                    raise urllib.error.URLError("timed out")     # may have been applied
+                    raise urllib.error.URLError("timed out")  # may have been applied
                 if mode["fail"] == "429" and sends.count("429") <= 2:
                     raise urllib.error.HTTPError(url, 429, "Too Many Requests", {}, None)
                 for act in json.loads((req.data or b"{}").decode()).get("actions") or []:
@@ -357,47 +421,55 @@ def test_uncertain_writes_are_never_resent():
                 return FakeResp({"status": "STATUS_SUCCEEDED"})
             if mode["browse"] == "broken":
                 raise urllib.error.URLError("browse timed out")
-            rows = [{"musicResponsiveListItemRenderer": {"playlistItemData": {"videoId": v}}}
-                    for v in held]
+            rows = [
+                {"musicResponsiveListItemRenderer": {"playlistItemData": {"videoId": v}}}
+                for v in held
+            ]
             return FakeResp({"contents": {"musicPlaylistShelfRenderer": {"contents": rows}}})
 
         try:
             urllib.request.urlopen = fake
             st = backend.yt_add_one("PLX", vid, "SAPISID=x")
             if "SUCCEEDED" in (st or "").upper() or not backend.is_unsure_status(st):
-                return "FAIL retry: a timeout read as %r" % (st,)
+                return f"FAIL retry: a timeout read as {st!r}"
             if len(sends) != 1:
-                return "FAIL retry: an unknown outcome was re-sent blind (sends=%d)" % len(sends)
+                return f"FAIL retry: an unknown outcome was re-sent blind (sends={len(sends):d})"
 
             mode["browse"] = "ok"
             out = backend._converge("PLX", "SAPISID=x", [vid], unsure=[0])
             if len(sends) != 1:
-                return "FAIL retry: the repair pass re-sent an unknown write (sends=%d)" % len(sends)
+                return (
+                    f"FAIL retry: the repair pass re-sent an unknown write (sends={len(sends):d})"
+                )
             if out.get("state") != "gaveup":
-                return "FAIL retry: an unknown write ended %r" % (out.get("state"),)
+                return "FAIL retry: an unknown write ended {!r}".format(out.get("state"))
             if vid not in (out.get("residual") or []):
-                return "FAIL retry: the unknown copy is not named (%r)" % (out.get("residual"),)
+                return "FAIL retry: the unknown copy is not named ({!r})".format(
+                    out.get("residual")
+                )
             if held:
-                return "FAIL retry: an unknown write read as landed (%r)" % (held,)
+                return f"FAIL retry: an unknown write read as landed ({held!r})"
 
             held.clear()
             sends.clear()
             mode["fail"] = "429"
             out = backend._converge("PLX", "SAPISID=x", [vid])
             if len(sends) != 1:
-                return "FAIL retry: a 429 was re-sent (sends=%d)" % len(sends)
+                return f"FAIL retry: a 429 was re-sent (sends={len(sends):d})"
             if out.get("state") != "gaveup":
-                return "FAIL retry: a 429 ended %r" % (out.get("state"),)
+                return "FAIL retry: a 429 ended {!r}".format(out.get("state"))
             if held:
-                return "FAIL retry: a 429 write read as landed (%r)" % (held,)
+                return f"FAIL retry: a 429 write read as landed ({held!r})"
         finally:
             urllib.request.urlopen = real
             time.sleep = real_sleep
             backend._standby_wait = real_wait
-        print("retry: a lost reply and a 429 are unknowns; neither is ever re-sent")
+        sys.stdout.write(
+            "retry: a lost reply and a 429 are unknowns; neither is ever re-sent" + "\n"
+        )
         return None
     except Exception as e:
-        return "FAIL retry: %s: %s" % (type(e).__name__, e)
+        return f"FAIL retry: {type(e).__name__}: {e}"
 
 
 def test_done_line_never_splits():
@@ -405,20 +477,22 @@ def test_done_line_never_splits():
         bad = []
         for landed, n in [(48, 73), (73, 48), (0, 5), (5, 0)]:
             s = backend._done_summary(
-                done_counts(added=landed, source=75 if landed == 48 else 5), n)
+                done_counts(added=landed, source=75 if landed == 48 else 5), n
+            )
             if f"holds {n}" not in s:
-                bad.append("no holds in %r" % (s,))
+                bad.append(f"no holds in {s!r}")
             if landed != n and "verified against the playlist" in s:
-                bad.append("false verified in %r" % (s,))
-            if landed != n and ("short" not in s and "not attributed" not in s
-                                and "do not reconcile" not in s):
-                bad.append("unexplained split in %r" % (s,))
+                bad.append(f"false verified in {s!r}")
+            if landed != n and (
+                "short" not in s and "not attributed" not in s and "do not reconcile" not in s
+            ):
+                bad.append(f"unexplained split in {s!r}")
         if bad:
-            return "FAIL done-line: %s" % ("; ".join(bad),)
-        print("done-line: every landed/holds split names itself")
+            return "FAIL done-line: {}".format("; ".join(bad))
+        sys.stdout.write("done-line: every landed/holds split names itself" + "\n")
         return None
     except Exception as e:
-        return "FAIL done-line: %s: %s" % (type(e).__name__, e)
+        return f"FAIL done-line: {type(e).__name__}: {e}"
 
 
 def test_guess_summary():
@@ -432,61 +506,66 @@ def test_guess_summary():
 
 def test_running_motion():
     try:
-        page = open(os.path.join(ROOT, "index.html"), encoding="utf-8").read()
+        page = Path(os.path.join(ROOT, "index.html")).read_text(encoding="utf-8")
         need = [
-            ('pill dot element', '<span class="pdot"'),
-            ('pill text element', 'class="ptxt"'),
-            ('pill pulse keyframes', '@keyframes pulse'),
-            ('pill run selector', '#statepill.run .pdot'),
-            ('pill count from landedNow', 'landedNow()'),
-            ('pill label helper', 'pillLabel'),
-            ('indeterminate sweep keyframes', '@keyframes slidesweep'),
-            ('indeterminate pseudo-element', '.rule.live::after'),
-            ('determinate cap', 'Math.min(100,100*a/'),
-            ('unknown total guards sweep', '!known'),
-            ('in-flight row class', 'inflight'),
-            ('in-flight only appending', 'r.state==="appending"'),
-            ('in-flight pulse keyframes', '@keyframes rowpulse'),
-            ('single 1s tick', 'setInterval(()=>{paintFacts();},1000)'),
-            ('tick guard', 'if(S.tick)return'),
-            ('tick cleared', 'clearInterval(S.tick)'),
-            ('tick stops off-live', 'if(live)tickStart();else tickStop()'),
-            ('reduced-motion block', 'prefers-reduced-motion: reduce'),
+            ("pill dot element", '<span class="pdot"'),
+            ("pill text element", 'class="ptxt"'),
+            ("pill pulse keyframes", "@keyframes pulse"),
+            ("pill run selector", "#statepill.run .pdot"),
+            ("pill count from landedNow", "landedNow()"),
+            ("pill label helper", "pillLabel"),
+            ("indeterminate sweep keyframes", "@keyframes slidesweep"),
+            ("indeterminate pseudo-element", ".rule.live::after"),
+            ("determinate cap", "Math.min(100,100*a/"),
+            ("unknown total guards sweep", "!known"),
+            ("in-flight row class", "inflight"),
+            ("in-flight only appending", 'r.state==="appending"'),
+            ("in-flight pulse keyframes", "@keyframes rowpulse"),
+            ("single 1s tick", "setInterval(()=>{paintFacts();},1000)"),
+            ("tick guard", "if(S.tick)return"),
+            ("tick cleared", "clearInterval(S.tick)"),
+            ("tick stops off-live", "if(live)tickStart();else tickStop()"),
+            ("reduced-motion block", "prefers-reduced-motion: reduce"),
         ]
         for label, s in need:
             if s not in page:
-                return "FAIL motion: missing %s (%r)" % (label, s)
+                return f"FAIL motion: missing {label} ({s!r})"
         seg = page.split("prefers-reduced-motion", 1)[1][:1500]
         for sel in ("rule.live", "pdot", "inflight"):
             if sel not in seg or "animation:none" not in seg:
-                return "FAIL motion: reduced-motion does not silence %s" % (sel,)
+                return f"FAIL motion: reduced-motion does not silence {sel}"
         if "pill.textContent=human(p)" in page:
             return "FAIL motion: pill still overwrites the dot (textContent wipe)"
         if "@keyframes sweep" in page:
             return "FAIL motion: dead --fill sweep still present"
-        print("motion: pill dot+count, rule sweep-then-fill capped, appending row pulses, 1s tick, reduced-motion static")
+        sys.stdout.write(
+            "motion: pill dot+count, rule sweep-then-fill capped, appending row pulses, 1s tick, reduced-motion static"
+            + "\n"
+        )
         return None
     except Exception as e:
-        return "FAIL motion: %s: %s" % (type(e).__name__, e)
+        return f"FAIL motion: {type(e).__name__}: {e}"
 
 
 def main():
     escaped = _state_escapes()
     if escaped:
-        print("FAIL isolation: state path outside the scratch root: %r" % (escaped,))
+        sys.stdout.write(f"FAIL isolation: state path outside the scratch root: {escaped!r}" + "\n")
         return 1
     try:
         data = fixture_lib.load()
     except Exception as e:
-        print(f"FAIL fixtures: cannot read {fixture_lib.FIXTURE} ({type(e).__name__}: {e})")
-        print("0/0 fixtures")
+        sys.stdout.write(
+            f"FAIL fixtures: cannot read {fixture_lib.FIXTURE} ({type(e).__name__}: {e})" + "\n"
+        )
+        sys.stdout.write("0/0 fixtures" + "\n")
         return 1
 
     rows = data.get("rows") or []
     responses = data.get("responses") or {}
     if not rows:
-        print("FAIL fixtures: no rows recorded")
-        print("0/0 fixtures")
+        sys.stdout.write("FAIL fixtures: no rows recorded" + "\n")
+        sys.stdout.write("0/0 fixtures" + "\n")
         return 1
 
     served = {"map": responses}
@@ -538,7 +617,9 @@ def main():
             result = result or {}
             got_sig = backend._sig_label(backend._version_sig(title))
             if got_sig != want_sig:
-                failures.append(f"FAIL {rid}: source signature is {got_sig}, fixture recorded {want_sig}")
+                failures.append(
+                    f"FAIL {rid}: source signature is {got_sig}, fixture recorded {want_sig}"
+                )
                 failed_ids.add(rid)
                 continue
 
@@ -546,24 +627,32 @@ def main():
             replayed[rid] = result
             if expect.get("videoId"):
                 if not vid:
-                    failures.append(f"FAIL {rid}: expected videoId {expect['videoId']}, skipped: "
-                                    f"{str(result.get('skipped', ''))[:160]}")
+                    failures.append(
+                        f"FAIL {rid}: expected videoId {expect['videoId']}, skipped: "
+                        f"{str(result.get('skipped', ''))[:160]}"
+                    )
                     failed_ids.add(rid)
                     continue
                 chosen_sig = backend._sig_label(backend._version_sig(result.get("title", "")))
                 if chosen_sig != want_sig:
-                    failures.append(f"FAIL {rid}: chosen version {chosen_sig}, want {want_sig} "
-                                    f"('{result.get('title', '')}')")
+                    failures.append(
+                        f"FAIL {rid}: chosen version {chosen_sig}, want {want_sig} "
+                        f"('{result.get('title', '')}')"
+                    )
                     failed_ids.add(rid)
                     continue
                 if vid != expect["videoId"]:
-                    failures.append(f"FAIL {rid}: expected {expect['videoId']}, got {vid} "
-                                    f"('{result.get('title', '')}')")
+                    failures.append(
+                        f"FAIL {rid}: expected {expect['videoId']}, got {vid} "
+                        f"('{result.get('title', '')}')"
+                    )
                     failed_ids.add(rid)
                     continue
                 if bool(result.get("best_guess")) != bool(expect.get("guess")):
-                    failures.append(f"FAIL {rid}: best_guess={bool(result.get('best_guess'))}, "
-                                    f"fixture recorded guess={bool(expect.get('guess'))}")
+                    failures.append(
+                        f"FAIL {rid}: best_guess={bool(result.get('best_guess'))}, "
+                        f"fixture recorded guess={bool(expect.get('guess'))}"
+                    )
                     failed_ids.add(rid)
                     continue
                 if expect.get("guess") and not result.get("why"):
@@ -575,19 +664,25 @@ def main():
                     env = fixture_lib.envelope(row_responses[q])
                     seen += [c.get("videoId") for c in backend._candidates_from_search_json(env)]
                 if expect["videoId"] not in seen:
-                    failures.append(f"FAIL {rid}: recorded responses do not contain {expect['videoId']}")
+                    failures.append(
+                        f"FAIL {rid}: recorded responses do not contain {expect['videoId']}"
+                    )
                     failed_ids.add(rid)
                     continue
             elif expect.get("skip"):
                 if vid:
-                    failures.append(f"FAIL {rid}: expected skip ({expect['skip']}), got {vid} "
-                                    f"('{result.get('title', '')}')")
+                    failures.append(
+                        f"FAIL {rid}: expected skip ({expect['skip']}), got {vid} "
+                        f"('{result.get('title', '')}')"
+                    )
                     failed_ids.add(rid)
                     continue
                 got_class = fixture_lib.skip_class(result.get("skipped", ""))
                 if got_class != expect["skip"]:
-                    failures.append(f"FAIL {rid}: skip class {got_class}, want {expect['skip']} "
-                                    f"({str(result.get('skipped', ''))[:140]})")
+                    failures.append(
+                        f"FAIL {rid}: skip class {got_class}, want {expect['skip']} "
+                        f"({str(result.get('skipped', ''))[:140]})"
+                    )
                     failed_ids.add(rid)
                     continue
             else:
@@ -595,10 +690,15 @@ def main():
                 failed_ids.add(rid)
                 continue
 
-        group = [r for r in rows if (r.get("source") or {}).get("title", "").startswith(
-            "MONTAGEM RETINAL PLATINA - ")]
+        group = [
+            r
+            for r in rows
+            if (r.get("source") or {}).get("title", "").startswith("MONTAGEM RETINAL PLATINA - ")
+        ]
         if len(group) != 4:
-            failures.append(f"FAIL versions: expected 4 MONTAGEM RETINAL PLATINA rows, found {len(group)}")
+            failures.append(
+                f"FAIL versions: expected 4 MONTAGEM RETINAL PLATINA rows, found {len(group)}"
+            )
         else:
             ids = [(replayed.get(r["id"]) or {}).get("videoId") or "" for r in group]
             sigs = [backend._sig_label(backend._version_sig(r["source"]["title"])) for r in group]
@@ -606,11 +706,13 @@ def main():
             if not all(ids):
                 failures.append(f"FAIL versions: {sum(1 for v in ids if v)}/4 versions resolved")
             elif len(set(ids)) != 4:
-                failures.append(f"FAIL versions: 4 versions collapsed to {len(set(ids))} ids: {ids}")
+                failures.append(
+                    f"FAIL versions: 4 versions collapsed to {len(set(ids))} ids: {ids}"
+                )
             elif repeats:
                 failures.append(f"FAIL versions: {repeats} repeat(s): {ids}")
             else:
-                print("versions: 4/4 distinct, 0 repeats")
+                sys.stdout.write("versions: 4/4 distinct, 0 repeats" + "\n")
     finally:
         urllib.request.urlopen = real_urlopen
 
@@ -630,21 +732,23 @@ def main():
     if motion_err:
         failures.append(motion_err)
 
-    for fn in (test_reconcile_present_but_refused,
-               test_reconcile_absent_stays_refused,
-               test_uncertain_writes_are_never_resent,
-               test_done_line_never_splits,
-               test_guess_summary):
+    for fn in (
+        test_reconcile_present_but_refused,
+        test_reconcile_absent_stays_refused,
+        test_uncertain_writes_are_never_resent,
+        test_done_line_never_splits,
+        test_guess_summary,
+    ):
         try:
             err = fn()
         except Exception as e:
-            err = "FAIL %s: %s: %s" % (fn.__name__, type(e).__name__, e)
+            err = f"FAIL {fn.__name__}: {type(e).__name__}: {e}"
         if err:
             failures.append(err)
 
     for line in failures:
-        print(line)
-    print(f"{len(rows) - len(failed_ids)}/{len(rows)} fixtures")
+        sys.stdout.write(str(line) + "\n")
+    sys.stdout.write(f"{len(rows) - len(failed_ids)}/{len(rows)} fixtures" + "\n")
     return 1 if failures else 0
 
 

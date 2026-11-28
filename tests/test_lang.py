@@ -27,12 +27,11 @@ def le(got, most, label):
 
 
 def ok(name):
-    print("ok - " + name)
+    sys.stdout.write(str("ok - " + name) + "\n")
 
 
 def cand(video_id, title, artist, duration=""):
-    return {"videoId": video_id, "title": title, "artist": artist,
-            "duration": duration, "type": ""}
+    return {"videoId": video_id, "title": title, "artist": artist, "duration": duration, "type": ""}
 
 
 def raises(fn, contains, label):
@@ -80,25 +79,39 @@ def test_romanize():
 
 
 def test_aligned_title():
-    ge(backend._title_aligned("夜に駆ける", "YOASOBI", "YOASOBI - 夜に駆ける"), 0.90, "artist prefix")
+    ge(
+        backend._title_aligned("夜に駆ける", "YOASOBI", "YOASOBI - 夜に駆ける"),
+        0.90,
+        "artist prefix",
+    )
     ge(backend._title_aligned("夜に駆ける", "YOASOBI", "Yoru ni Kakeru"), 0.45, "ja vs romaji")
     ge(backend._title_aligned("Yoru ni Kakeru", "YOASOBI", "夜に駆ける"), 0.45, "romaji vs ja")
     le(backend._title_aligned("夜に駆ける", "YOASOBI", "群青"), 0.40, "different song")
     le(backend._title_aligned("群青", "YOASOBI", "Ultramarine"), 0.40, "kanji has no reading")
-    eq(backend._strip_artist_prefix("YOASOBI - 夜に駆ける", "YOASOBI"), "夜に駆ける", "prefix stripped")
+    eq(
+        backend._strip_artist_prefix("YOASOBI - 夜に駆ける", "YOASOBI"),
+        "夜に駆ける",
+        "prefix stripped",
+    )
     eq(backend._strip_artist_prefix("夜に駆ける", "YOASOBI"), "夜に駆ける", "no prefix, untouched")
     ge(backend._artist_aligned("YOASOBI", "YOASOBI \u2022 4:21"), 0.90, "artist with duration tail")
     ok("aligned title + artist")
 
 
 def test_variants():
-    eq(backend._query_variants("Yoru ni Kakeru", "YOASOBI"),
-       ["Yoru ni Kakeru YOASOBI", "Yoru ni Kakeru", "YOASOBI - Yoru ni Kakeru"], "latin three")
+    eq(
+        backend._query_variants("Yoru ni Kakeru", "YOASOBI"),
+        ["Yoru ni Kakeru YOASOBI", "Yoru ni Kakeru", "YOASOBI - Yoru ni Kakeru"],
+        "latin three",
+    )
     v = backend._query_variants("アイドル", "YOASOBI")
     eq(v[:3], ["アイドル YOASOBI", "アイドル", "YOASOBI - アイドル"], "kana first three")
     eq("aidoru YOASOBI" in v and "aidoru" in v and len(v) == 5, True, "kana gets romaji variants")
-    eq(backend._query_variants("夜に駆ける", "YOASOBI"),
-       ["夜に駆ける YOASOBI", "夜に駆ける", "YOASOBI - 夜に駆ける"], "kanji stays three")
+    eq(
+        backend._query_variants("夜に駆ける", "YOASOBI"),
+        ["夜に駆ける YOASOBI", "夜に駆ける", "YOASOBI - 夜に駆ける"],
+        "kanji stays three",
+    )
     ok("query variants")
 
 
@@ -120,22 +133,51 @@ def test_pick_best_ladder():
     eq(r.get("videoId"), "JaJaMatch01", "romaji source, japanese card")
     eq(r.get("confidence"), "aligned", "romaji -> japanese is aligned")
 
-    raises(lambda: backend._pick_best(q, "夜に駆ける", "YOASOBI", 261000,
-                                     [cand("OtherSong1", "群青", "YOASOBI \u2022 4:08", "4:08")]),
-           "no confident match", "different song never guesses")
+    raises(
+        lambda: backend._pick_best(
+            q,
+            "夜に駆ける",
+            "YOASOBI",
+            261000,
+            [cand("OtherSong1", "群青", "YOASOBI \u2022 4:08", "4:08")],
+        ),
+        "no confident match",
+        "different song never guesses",
+    )
 
-    raises(lambda: backend._pick_best(q, "夜に駆ける", "YOASOBI", 261000,
-                                     [cand("Slowed00001", "夜に駆ける (Slowed)", "YOASOBI \u2022 4:40", "4:40")]),
-           "versions found", "a plain source never falls back to a slowed copy")
+    raises(
+        lambda: backend._pick_best(
+            q,
+            "夜に駆ける",
+            "YOASOBI",
+            261000,
+            [cand("Slowed00001", "夜に駆ける (Slowed)", "YOASOBI \u2022 4:40", "4:40")],
+        ),
+        "versions found",
+        "a plain source never falls back to a slowed copy",
+    )
 
-    raises(lambda: backend._pick_best("群青 YOASOBI", "群青", "YOASOBI", 252000,
-                                      [cand("BestGuess01", "Ultramarine", "YOASOBI")]),
-           "not identified", "crossing with no evidence is refused, not guessed")
+    raises(
+        lambda: backend._pick_best(
+            "群青 YOASOBI",
+            "群青",
+            "YOASOBI",
+            252000,
+            [cand("BestGuess01", "Ultramarine", "YOASOBI")],
+        ),
+        "not identified",
+        "crossing with no evidence is refused, not guessed",
+    )
 
-    near = [cand("LatinNearA1", "Hello There", "Adele"),
-            cand("LatinNearB1", "Hello Again", "Adele")]
-    raises(lambda: backend._pick_best("Hello Adele", "Hello", "Adele", 0, near),
-           "no confident match", "latin-only near-equal still raises exactly as before")
+    near = [
+        cand("LatinNearA1", "Hello There", "Adele"),
+        cand("LatinNearB1", "Hello Again", "Adele"),
+    ]
+    raises(
+        lambda: backend._pick_best("Hello Adele", "Hello", "Adele", 0, near),
+        "no confident match",
+        "latin-only near-equal still raises exactly as before",
+    )
     ok("pick_best ladder")
 
 
@@ -143,21 +185,27 @@ def test_title_alone_is_not_a_match():
     title = "Automotivo da Sequ\u00eancia Intercelestial 5.0 Slowed"
     q = title + " DJ X"
     curator = [cand("Curator0001", title, "Some Curator", "")]
-    msg = raises(lambda: backend._pick_best(q, title, "DJ X", 0, curator),
-                 "title only", "a title-only candidate is accepted")
+    msg = raises(
+        lambda: backend._pick_best(q, title, "DJ X", 0, curator),
+        "title only",
+        "a title-only candidate is accepted",
+    )
     if "similarity" not in msg:
-        raise AssertionError("the refusal does not say the score is a similarity: %r" % (msg,))
+        raise AssertionError(f"the refusal does not say the score is a similarity: {msg!r}")
     if "probab" in msg.lower():
-        raise AssertionError("the refusal presents the score as a probability: %r" % (msg,))
-    partial = [cand("MultiArtist", "Automotivo da Sequ\u00eancia Intercelestial 5.0 Slowed",
-                    "DJ X", "")]
+        raise AssertionError(f"the refusal presents the score as a probability: {msg!r}")
+    partial = [
+        cand("MultiArtist", "Automotivo da Sequ\u00eancia Intercelestial 5.0 Slowed", "DJ X", "")
+    ]
     r = backend._pick_best(q, title, "DJ X, MC Y", 0, partial)
     eq(r.get("videoId"), "MultiArtist", "partial artist agreement is evidence")
-    r = backend._pick_best(q, title, "DJ X", 0,
-                           [cand("RealArtist1", title, "DJ X \u2022 Topic", "")])
+    r = backend._pick_best(
+        q, title, "DJ X", 0, [cand("RealArtist1", title, "DJ X \u2022 Topic", "")]
+    )
     eq(r.get("videoId"), "RealArtist1", "artist agreement alone still matches")
-    r = backend._pick_best("Hello Adele", "Hello", "Adele", 295000,
-                           [cand("DurOnly0001", "Hello", "Curator", "4:55")])
+    r = backend._pick_best(
+        "Hello Adele", "Hello", "Adele", 295000, [cand("DurOnly0001", "Hello", "Curator", "4:55")]
+    )
     eq(r.get("videoId"), "DurOnly0001", "duration agreement alone still matches")
     ok("title alone is not a match")
 
@@ -165,15 +213,29 @@ def test_title_alone_is_not_a_match():
 def test_yt_match_policy():
     real = backend.yt_search
     try:
+
         def fake(q, title="", artist="", duration_ms=0, album=""):
             if q == "Yoru ni Kakeru YOASOBI":
-                return {"videoId": "GuessFirst1", "title": "夜に駆ける", "artist": "YOASOBI",
-                        "duration": "4:21", "score": 0.31, "best_guess": True,
-                        "why": "legacy label"}
+                return {
+                    "videoId": "GuessFirst1",
+                    "title": "夜に駆ける",
+                    "artist": "YOASOBI",
+                    "duration": "4:21",
+                    "score": 0.31,
+                    "best_guess": True,
+                    "why": "legacy label",
+                }
             if q == "YOASOBI - Yoru ni Kakeru":
-                return {"videoId": "Confident03", "title": "夜に駆ける", "artist": "YOASOBI",
-                        "duration": "4:21", "score": 0.87, "confidence": "aligned"}
+                return {
+                    "videoId": "Confident03",
+                    "title": "夜に駆ける",
+                    "artist": "YOASOBI",
+                    "duration": "4:21",
+                    "score": 0.87,
+                    "confidence": "aligned",
+                }
             raise RuntimeError("no confident match (best 0.20) for: " + q)
+
         backend.yt_search = fake
         r = backend.yt_match("Yoru ni Kakeru", "YOASOBI", 261000)
         eq(r.get("videoId"), "Confident03", "confident variant 3 beats a flagged variant 1")
@@ -181,8 +243,16 @@ def test_yt_match_policy():
         eq(bool(r.get("best_guess")), False, "an identified hit is not a guess")
 
         def only_flagged(q, title="", artist="", duration_ms=0, album=""):
-            return {"videoId": "Guess" + str(len(q)), "title": "夜に駆ける", "artist": "YOASOBI",
-                    "duration": "", "score": 0.44, "best_guess": True, "why": "legacy label"}
+            return {
+                "videoId": "Guess" + str(len(q)),
+                "title": "夜に駆ける",
+                "artist": "YOASOBI",
+                "duration": "",
+                "score": 0.44,
+                "best_guess": True,
+                "why": "legacy label",
+            }
+
         backend.yt_search = only_flagged
         r = backend.yt_match("Yoru ni Kakeru", "YOASOBI", 261000)
         eq(r.get("videoId"), None, "a flagged reply alone leaves the row skipped")
@@ -190,6 +260,7 @@ def test_yt_match_policy():
 
         def nothing(q, title="", artist="", duration_ms=0, album=""):
             raise RuntimeError("no ytm result for: " + q)
+
         backend.yt_search = nothing
         r = backend.yt_match("Yoru ni Kakeru", "YOASOBI", 261000)
         eq(r.get("videoId"), None, "nothing found still skips")
@@ -200,19 +271,26 @@ def test_yt_match_policy():
 
 
 def main():
-    tests = (test_fold, test_scripts, test_romanize, test_aligned_title,
-             test_variants, test_pick_best_ladder, test_title_alone_is_not_a_match,
-             test_yt_match_policy)
+    tests = (
+        test_fold,
+        test_scripts,
+        test_romanize,
+        test_aligned_title,
+        test_variants,
+        test_pick_best_ladder,
+        test_title_alone_is_not_a_match,
+        test_yt_match_policy,
+    )
     for fn in tests:
         try:
             fn()
         except Exception as e:
             _failures.append(f"FAIL {fn.__name__}: {e}")
     for line in _failures:
-        print(line)
+        sys.stdout.write(str(line) + "\n")
     if _failures:
         return 1
-    print(f"{len(tests)}/{len(tests)} language checks pass")
+    sys.stdout.write(f"{len(tests)}/{len(tests)} language checks pass" + "\n")
     return 0
 
 

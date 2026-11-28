@@ -31,7 +31,7 @@ def tagged_len(rel: str):
     try:
         r = subprocess.run(["git", "show", f"{TAG}:{rel}"], cwd=HERE, capture_output=True)
     except OSError as e:
-        return None, "git not runnable (%s)" % e.__class__.__name__
+        return None, f"git not runnable ({e.__class__.__name__})"
     if r.returncode != 0:
         return None, "tag or shot absent from this clone - fetch full history"
     if not r.stdout:
@@ -77,17 +77,19 @@ def main() -> int:
 
     if bad:
         for line in bad:
-            print(f"FAIL: {line}")
+            sys.stdout.write(f"FAIL: {line}" + "\n")
         return 1
     for rel in SHOTS:
-        print(f"{rel}  {dims[rel][0]}x{dims[rel][1]}")
-    print(f"README.md: clean of {len(BANNED)} retired phrases")
+        sys.stdout.write(f"{rel}  {dims[rel][0]}x{dims[rel][1]}" + "\n")
+    sys.stdout.write(f"README.md: clean of {len(BANNED)} retired phrases" + "\n")
     for line in skips:
-        print(f"skip: {TAG} shot comparison for {line}")
+        sys.stdout.write(f"skip: {TAG} shot comparison for {line}" + "\n")
     if skips:
-        print(f"tag comparison vs {TAG}: NOT verified for {len(skips)} of {len(SHOTS)} shots")
+        sys.stdout.write(
+            f"tag comparison vs {TAG}: NOT verified for {len(skips)} of {len(SHOTS)} shots" + "\n"
+        )
     else:
-        print(f"tag comparison vs {TAG}: both shots differ from the tagged bytes")
+        sys.stdout.write(f"tag comparison vs {TAG}: both shots differ from the tagged bytes" + "\n")
     return 0
 
 

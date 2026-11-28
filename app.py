@@ -30,12 +30,19 @@ if __name__ == "__main__":
     proc = multiprocessing.Process(target=serve, daemon=True)
     proc.start()
     if not wait_ready():
-        print("server did not start", flush=True)
+        sys.stdout.write("server did not start" + "\n")
+        sys.stdout.flush()
         proc.terminate()
         sys.exit(1)
     import webview
 
-    webview.create_window("sp2yt", f"http://127.0.0.1:{PORT}/", width=840, height=864,
-                          text_select=True, resizable=False)
+    webview.create_window(
+        "sp2yt",
+        f"http://127.0.0.1:{PORT}/",
+        width=840,
+        height=864,
+        text_select=True,
+        resizable=False,
+    )
     webview.start(gui="edgechromium")
     proc.terminate()

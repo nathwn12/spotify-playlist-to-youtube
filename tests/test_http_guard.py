@@ -97,7 +97,7 @@ class GuardCase(unittest.TestCase):
             return None
 
     def test_forged_host_is_refused_on_reads_and_writes(self):
-        forged = "attacker.example:%d" % self.port
+        forged = f"attacker.example:{self.port:d}"
         for method, path, body in (
             ("GET", "/api/cookies", None),
             ("GET", "/api/run", None),
@@ -107,19 +107,19 @@ class GuardCase(unittest.TestCase):
             ("POST", "/api/reset", {}),
         ):
             status, raw, _ = self.call(method, path, body, host=forged)
-            self.assertEqual(status, 403, "%s %s answered %d" % (method, path, status))
-            self.assertFalse(json.loads(raw)["ok"], "%s %s looked successful" % (method, path))
-        self.assertEqual(self.vault_text(), "", "a refused write still reached the vault")
+            assert status == 403, f"{method} {path} answered {status:d}"
+            assert not json.loads(raw)["ok"], f"{method} {path} looked successful"
+        assert self.vault_text() == "", "a refused write still reached the vault"
 
     def test_rebinding_name_that_resolves_to_loopback_is_refused(self):
         for host in (
-            "127.0.0.1.nip.io:%d" % self.port,
-            "localhost.attacker.example:%d" % self.port,
-            "0.0.0.0:%d" % self.port,
+            f"127.0.0.1.nip.io:{self.port:d}",
+            f"localhost.attacker.example:{self.port:d}",
+            f"0.0.0.0:{self.port:d}",
             "attacker.example",
         ):
             status, _, _ = self.call("GET", "/api/cookies", host=host)
-            self.assertEqual(status, 403, host + " was accepted")
+            assert status == 403, host + " was accepted"
 
     def test_cross_origin_write_is_refused(self):
         for origin in (
@@ -129,110 +129,124 @@ class GuardCase(unittest.TestCase):
             "http://127.0.0.1",  # port 80 is not this server
             "http://localhost:9999",
         ):  # some other local server
-            status, raw, _ = self.call("POST", "/api/latch", {"yt_cookie": SYNTH_YT}, origin=origin)
-            self.assertEqual(status, 403, origin + " was accepted")
-        self.assertEqual(self.vault_text(), "", "a refused write still reached the vault")
+            status, _raw, _ = self.call(
+                "POST", "/api/latch", {"yt_cookie": SYNTH_YT}, origin=origin
+            )
+            assert status == 403, origin + " was accepted"
+        assert self.vault_text() == "", "a refused write still reached the vault"
 
     def test_same_origin_write_is_accepted(self):
-        for host in ("127.0.0.1:%d" % self.port, "localhost:%d" % self.port):
+        for host in (f"127.0.0.1:{self.port:d}", f"localhost:{self.port:d}"):
             origin_host = host.split(":")[0]
             status, raw, _ = self.call(
                 "POST",
                 "/api/latch",
                 {"yt_cookie": SYNTH_YT},
                 host=host,
-                origin="http://%s:%d" % (origin_host, self.port),
+                origin=f"http://{origin_host}:{self.port:d}",
             )
-            self.assertEqual(status, 200, raw)
-            self.assertTrue(json.loads(raw)["ok"])
+            assert status == 200, raw
+            assert json.loads(raw)["ok"]
 
     def test_no_origin_caller_is_allowed(self):
         status, raw, _ = self.call("POST", "/api/latch", {"yt_cookie": SYNTH_YT})
-        self.assertEqual(status, 200, raw)
-        self.assertTrue(json.loads(raw)["ok"])
+        assert status == 200, raw
+        assert json.loads(raw)["ok"]
 
     def test_health_and_page_stay_readable_for_the_shell_and_the_build(self):
         status, raw, _ = self.call("GET", "/health")
-        self.assertEqual(status, 200, raw)
-        self.assertTrue(json.loads(raw)["ok"])
+        assert status == 200, raw
+        assert json.loads(raw)["ok"]
         status, raw, headers = self.call("GET", "/")
-        self.assertEqual(status, 200)
-        self.assertIn("text/html", headers["content-type"])
+        assert status == 200
+        assert "text/html" in headers["content-type"]
 
     def test_vault_route_returns_flags_not_values(self):
-        self.assertTrue(self.call("POST", "/api/latch", {"yt_cookie": SYNTH_YT, "spotify_cookie": SYNTH_SP})[0] == 200)
+        assert (
+            self.call("POST", "/api/latch", {"yt_cookie": SYNTH_YT, "spotify_cookie": SYNTH_SP})[0]
+            == 200
+        )
         blob = json.loads(self.vault_text())
         status, raw, _ = self.call("POST", "/api/vault", {})
-        self.assertEqual(status, 200, raw)
+        assert status == 200, raw
         body = json.loads(raw)
-        self.assertTrue(body["ok"])
-        self.assertTrue(body["has_yt"])
-        self.assertTrue(body["has_sp"])
-        self.assertGreater(body["yt_len"], 0)
-        self.assertGreater(body["sp_len"], 0)
+        assert body["ok"]
+        assert body["has_yt"]
+        assert body["has_sp"]
+        assert body["yt_len"] > 0
+        assert body["sp_len"] > 0
         for leak in (SECRET, "cookie", blob["yt"], blob["sp"]):
-            self.assertNotIn(leak, raw, "the vault route published a value")
-        self.assertNotIn("yt_cookie", body)
-        self.assertNotIn("sp_cookie", body)
+            assert leak not in raw, "the vault route published a value"
+        assert "yt_cookie" not in body
+        assert "sp_cookie" not in body
 
     def test_no_cors_grant_is_ever_answered(self):
         for method in ("OPTIONS", "HEAD"):
             _, _, headers = self.call(method, "/api/latch")
-            self.assertNotIn("access-control-allow-origin", headers)
-            self.assertNotIn("access-control-allow-methods", headers)
+            assert "access-control-allow-origin" not in headers
+            assert "access-control-allow-methods" not in headers
 
     def test_reset_reports_a_record_it_could_not_rewrite(self):
         self.write_created({"sid-1": {"yt_id": "PLone", "complete": False}})
         os.makedirs(backend.CREATEDF + ".tmp")  # the atomic write cannot land
         status, raw, _ = self.call("POST", "/api/reset", {"spotify_id": "sid-1"})
-        self.assertEqual(status, 500, raw)
+        assert status == 500, raw
         body = json.loads(raw)
-        self.assertFalse(body["ok"], "a failed reset was reported as success")
-        self.assertIs(body.get("reset_partial"), True,
-                      "the page keys on reset_partial; this 500 did not carry it")
-        self.assertIn("sid-1", self.read_created(), "the record was lost by its own failure")
+        assert not body["ok"], "a failed reset was reported as success"
+        assert body.get("reset_partial") is True, (
+            "the page keys on reset_partial; this 500 did not carry it"
+        )
+        assert "sid-1" in self.read_created(), "the record was lost by its own failure"
         self.assert_says_record_survived(body["error"])
 
     def test_reset_reports_a_record_it_could_not_remove(self):
         os.makedirs(backend.CREATEDF)
         status, raw, _ = self.call("POST", "/api/reset", {})
-        self.assertEqual(status, 500, raw)
+        assert status == 500, raw
         body = json.loads(raw)
-        self.assertFalse(body["ok"], "a failed reset was reported as success")
-        self.assertIs(body.get("reset_partial"), True,
-                      "the page keys on reset_partial; this 500 did not carry it")
+        assert not body["ok"], "a failed reset was reported as success"
+        assert body.get("reset_partial") is True, (
+            "the page keys on reset_partial; this 500 did not carry it"
+        )
         self.assert_says_record_survived(body["error"])
 
     def assert_says_record_survived(self, error):
-        self.assertIn("could not be cleared", error)
-        self.assertIn("may still be used", error)
-        self.assertNotIn("resum", error.lower(), "a reset failure promised a resume")
+        assert "could not be cleared" in error
+        assert "may still be used" in error
+        assert "resum" not in error.lower(), "a reset failure promised a resume"
 
     def test_reset_still_clears_a_record_it_can(self):
         self.write_created(
-            {"sid-1": {"yt_id": "PLone", "complete": False}, "sid-2": {"yt_id": "PLtwo", "complete": False}}
+            {
+                "sid-1": {"yt_id": "PLone", "complete": False},
+                "sid-2": {"yt_id": "PLtwo", "complete": False},
+            }
         )
         status, raw, _ = self.call("POST", "/api/reset", {"spotify_id": "sid-1"})
-        self.assertEqual(status, 200, raw)
-        self.assertNotIn("reset_partial", json.loads(raw),
-                         "a completed reset carried a partial-reset verdict")
-        self.assertEqual(list(self.read_created()), ["sid-2"])
+        assert status == 200, raw
+        assert "reset_partial" not in json.loads(raw), (
+            "a completed reset carried a partial-reset verdict"
+        )
+        assert list(self.read_created()) == ["sid-2"]
         status, raw, _ = self.call("POST", "/api/reset", {})
-        self.assertEqual(status, 200, raw)
-        self.assertNotIn("reset_partial", json.loads(raw),
-                         "a completed reset carried a partial-reset verdict")
-        self.assertIsNone(self.read_created())
+        assert status == 200, raw
+        assert "reset_partial" not in json.loads(raw), (
+            "a completed reset carried a partial-reset verdict"
+        )
+        assert self.read_created() is None
 
     def test_repeated_refusals_do_not_grow_the_audit_log(self):
         for _ in range(20):
             self.call("GET", "/api/cookies", host="attacker.example")
-            self.call("POST", "/api/latch", {"yt_cookie": SYNTH_YT}, origin="https://attacker.example")
+            self.call(
+                "POST", "/api/latch", {"yt_cookie": SYNTH_YT}, origin="https://attacker.example"
+            )
         try:
             with open(backend.LOGF, encoding="utf-8") as f:
                 blocked = [ln for ln in f.read().splitlines() if " block " in ln]
         except FileNotFoundError:
             blocked = []
-        self.assertEqual(len(blocked), 2, blocked)
+        assert len(blocked) == 2, blocked
 
     def test_a_refused_reset_carries_no_partial_verdict(self):
         self.write_created({"sid-1": {"yt_id": "PLone", "complete": False}})
@@ -242,11 +256,11 @@ class GuardCase(unittest.TestCase):
             status, raw, _ = self.call("POST", "/api/reset", {"spotify_id": "sid-1"})
         finally:
             backend.RUN["phase"] = saved
-        self.assertEqual(status, 409, raw)
+        assert status == 409, raw
         body = json.loads(raw)
-        self.assertFalse(body["ok"])
-        self.assertNotIn("reset_partial", body, "a refusal claimed a half-done reset")
-        self.assertIn("sid-1", self.read_created(), "a refused reset removed the record")
+        assert not body["ok"]
+        assert "reset_partial" not in body, "a refusal claimed a half-done reset"
+        assert "sid-1" in self.read_created(), "a refused reset removed the record"
 
 
 if __name__ == "__main__":

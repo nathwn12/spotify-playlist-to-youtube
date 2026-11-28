@@ -41,20 +41,30 @@ def slug(text):
 
 
 def real_search(query):
-    body = json.dumps({"context": {"client": backend.CLIENT}, "query": query,
-                       "params": "EgWKAQIIAWoQEAMQBBAJEAkQBRAK"}).encode()
+    body = json.dumps(
+        {
+            "context": {"client": backend.CLIENT},
+            "query": query,
+            "params": "EgWKAQIIAWoQEAMQBBAJEAkQBRAK",
+        }
+    ).encode()
     req = urllib.request.Request(
         f"https://music.youtube.com/youtubei/v1/search?key={backend.YT_KEY}&prettyPrint=false",
-        data=body, headers={"Content-Type": "application/json",
-                            "User-Agent": "Mozilla/5.0",
-                            "Origin": backend.YT_ORIGIN,
-                            "Referer": backend.YT_ORIGIN + "/"})
+        data=body,
+        headers={
+            "Content-Type": "application/json",
+            "User-Agent": "Mozilla/5.0",
+            "Origin": backend.YT_ORIGIN,
+            "Referer": backend.YT_ORIGIN + "/",
+        },
+    )
     return json.loads(urllib.request.urlopen(req, timeout=25).read().decode("utf-8", "ignore"))
 
 
 def runs(node):
-    return [{"text": r.get("text", "")} for r in ((node or {}).get("runs") or [])
-            if isinstance(r, dict)]
+    return [
+        {"text": r.get("text", "")} for r in ((node or {}).get("runs") or []) if isinstance(r, dict)
+    ]
 
 
 def compact_card(card):
@@ -64,7 +74,7 @@ def compact_card(card):
         if not isinstance(r, dict):
             continue
         rr = {"text": r.get("text", "")}
-        vid = ((((r.get("navigationEndpoint") or {}).get("watchEndpoint")) or {}).get("videoId"))
+        vid = (((r.get("navigationEndpoint") or {}).get("watchEndpoint")) or {}).get("videoId")
         if vid:
             rr["navigationEndpoint"] = {"watchEndpoint": {"videoId": vid}}
         title_runs.append(rr)
@@ -82,28 +92,47 @@ def compact_mrl(mrl):
     flexible = []
     for col in mrl.get("flexColumns") or []:
         node = col.get("musicResponsiveListItemFlexColumnRenderer") or {}
-        flexible.append({"musicResponsiveListItemFlexColumnRenderer":
-                         {"text": {"runs": runs(node.get("text"))}}})
+        flexible.append(
+            {
+                "musicResponsiveListItemFlexColumnRenderer": {
+                    "text": {"runs": runs(node.get("text"))}
+                }
+            }
+        )
     if flexible:
         out["flexColumns"] = flexible
     fixed = []
     for col in mrl.get("fixedColumns") or []:
         node = col.get("musicResponsiveListItemFixedColumnRenderer") or {}
-        fixed.append({"musicResponsiveListItemFixedColumnRenderer":
-                      {"text": {"runs": runs(node.get("text"))}}})
+        fixed.append(
+            {
+                "musicResponsiveListItemFixedColumnRenderer": {
+                    "text": {"runs": runs(node.get("text"))}
+                }
+            }
+        )
     if fixed:
         out["fixedColumns"] = fixed
     nav = ((mrl.get("navigationEndpoint") or {}).get("watchEndpoint") or {}).get("videoId")
     if nav:
         out["navigationEndpoint"] = {"watchEndpoint": {"videoId": nav}}
-    overlay_node = (((mrl.get("overlay") or {}).get("musicItemThumbnailOverlayRenderer") or {})
-                    .get("content") or {}).get("musicPlayButtonRenderer") or {}
-    overlay = ((overlay_node.get("playNavigationEndpoint") or {})
-               .get("watchEndpoint") or {}).get("videoId")
+    overlay_node = (
+        ((mrl.get("overlay") or {}).get("musicItemThumbnailOverlayRenderer") or {}).get("content")
+        or {}
+    ).get("musicPlayButtonRenderer") or {}
+    overlay = ((overlay_node.get("playNavigationEndpoint") or {}).get("watchEndpoint") or {}).get(
+        "videoId"
+    )
     if overlay:
-        out["overlay"] = {"musicItemThumbnailOverlayRenderer": {"content": {
-            "musicPlayButtonRenderer": {"playNavigationEndpoint":
-                                        {"watchEndpoint": {"videoId": overlay}}}}}}
+        out["overlay"] = {
+            "musicItemThumbnailOverlayRenderer": {
+                "content": {
+                    "musicPlayButtonRenderer": {
+                        "playNavigationEndpoint": {"watchEndpoint": {"videoId": overlay}}
+                    }
+                }
+            }
+        }
     return out
 
 
@@ -134,15 +163,17 @@ def compact_sections(sections):
 
 def sections_of(raw):
     try:
-        return raw["contents"]["tabbedSearchResultsRenderer"]["tabs"][0]["tabRenderer"][
-            "content"]["sectionListRenderer"]["contents"]
+        return raw["contents"]["tabbedSearchResultsRenderer"]["tabs"][0]["tabRenderer"]["content"][
+            "sectionListRenderer"
+        ]["contents"]
     except Exception:
         return []
 
 
 def merge_rows(old_rows, new_rows):
-    curated = [r for r in (old_rows or [])
-               if isinstance(r, dict) and isinstance(r.get("responses"), dict)]
+    curated = [
+        r for r in (old_rows or []) if isinstance(r, dict) and isinstance(r.get("responses"), dict)
+    ]
     kept = {r.get("id") for r in curated}
     out = list(curated)
     for row in new_rows or []:
@@ -154,20 +185,45 @@ def merge_rows(old_rows, new_rows):
 
 
 def self_check():
-    curated = {"id": "ja-best-guess", "kind": "playlist",
-               "source": {"title": "群青", "artist": "YOASOBI", "duration_ms": 252000},
-               "queries": ["群青 YOASOBI"],
-               "expect": {"signature": "plain", "videoId": "BestGuess01", "guess": True},
-               "responses": {"群青 YOASOBI": [{"musicCardShelfRenderer": {
-                   "title": {"runs": [{"text": "Ultramarine",
-                                       "navigationEndpoint": {"watchEndpoint":
-                                                              {"videoId": "BestGuess01"}}}]}}}]}}
-    recorded = {"id": "ogame", "kind": "version",
-                "source": {"title": "OGAME", "artist": "", "duration_ms": 0},
-                "queries": ["OGAME"], "expect": {"signature": "plain", "skip": "no_result"}}
-    collision = {"id": "ja-best-guess", "kind": "playlist",
-                 "source": {"title": "Different", "artist": "Other", "duration_ms": 1000},
-                 "queries": ["Different Other"], "expect": {"skip": "no_result"}}
+    curated = {
+        "id": "ja-best-guess",
+        "kind": "playlist",
+        "source": {"title": "群青", "artist": "YOASOBI", "duration_ms": 252000},
+        "queries": ["群青 YOASOBI"],
+        "expect": {"signature": "plain", "videoId": "BestGuess01", "guess": True},
+        "responses": {
+            "群青 YOASOBI": [
+                {
+                    "musicCardShelfRenderer": {
+                        "title": {
+                            "runs": [
+                                {
+                                    "text": "Ultramarine",
+                                    "navigationEndpoint": {
+                                        "watchEndpoint": {"videoId": "BestGuess01"}
+                                    },
+                                }
+                            ]
+                        }
+                    }
+                }
+            ]
+        },
+    }
+    recorded = {
+        "id": "ogame",
+        "kind": "version",
+        "source": {"title": "OGAME", "artist": "", "duration_ms": 0},
+        "queries": ["OGAME"],
+        "expect": {"signature": "plain", "skip": "no_result"},
+    }
+    collision = {
+        "id": "ja-best-guess",
+        "kind": "playlist",
+        "source": {"title": "Different", "artist": "Other", "duration_ms": 1000},
+        "queries": ["Different Other"],
+        "expect": {"skip": "no_result"},
+    }
 
     merged = merge_rows([curated], [recorded, collision])
     ids = [r.get("id") for r in merged]
@@ -186,10 +242,12 @@ def self_check():
         failures.append("an old recorded row (no responses map) was carried over")
 
     for line in failures:
-        print("FAIL self-check: " + line)
+        sys.stdout.write(str("FAIL self-check: " + line) + "\n")
     if failures:
         return 1
-    print("self-check: curated rows kept with their maps, ids not doubled, new rows appended")
+    sys.stdout.write(
+        "self-check: curated rows kept with their maps, ids not doubled, new rows appended" + "\n"
+    )
     return 0
 
 
@@ -197,7 +255,7 @@ def main():
     url = sys.argv[1] if len(sys.argv) > 1 else ""
     if not url.startswith("https://open.spotify.com/playlist/"):
         raise SystemExit("usage: python3 tests/record_fixtures.py <public spotify playlist url>")
-    print("spotify: reading", url)
+    sys.stdout.write("spotify: reading" + " " + str(url) + "\n")
     sp = backend.fetch_spotify_tracks(url)
     tracks = sp.get("tracks") or []
     if not tracks:
@@ -205,16 +263,23 @@ def main():
     by_title = {}
     for t in tracks:
         by_title.setdefault(t.get("title", ""), t)
-    print(f"spotify: {sp.get('playlist_name')} declared={sp.get('declared_total')} fetched={len(tracks)}")
+    sys.stdout.write(
+        f"spotify: {sp.get('playlist_name')} declared={sp.get('declared_total')} fetched={len(tracks)}"
+        + "\n"
+    )
 
     rows = []
     for title, fallback in VERSION_ROWS:
         hit = by_title.get(title)
         artist = hit.get("artist", "") if hit else fallback[0]
         duration = int(hit.get("duration_ms", 0)) if hit else int(fallback[1])
-        rows.append({"id": slug(title), "kind": "version",
-                     "source": {"title": title, "artist": artist,
-                                "duration_ms": duration}})
+        rows.append(
+            {
+                "id": slug(title),
+                "kind": "version",
+                "source": {"title": title, "artist": artist, "duration_ms": duration},
+            }
+        )
 
     picked = []
     n = len(tracks)
@@ -230,10 +295,17 @@ def main():
             raise SystemExit(f"record: could not sample track {i + 1}")
         picked.append((t["title"], t))
     for title, t in picked:
-        rows.append({"id": slug(title) + "-" + slug(t.get("artist", ""))[:20],
-                     "kind": "playlist",
-                     "source": {"title": title, "artist": t.get("artist", ""),
-                                "duration_ms": int(t.get("duration_ms", 0))}})
+        rows.append(
+            {
+                "id": slug(title) + "-" + slug(t.get("artist", ""))[:20],
+                "kind": "playlist",
+                "source": {
+                    "title": title,
+                    "artist": t.get("artist", ""),
+                    "duration_ms": int(t.get("duration_ms", 0)),
+                },
+            }
+        )
 
     responses = {}
     searches = 0
@@ -249,7 +321,7 @@ def main():
         raw = real_search(query)
         searches += 1
         responses[query] = raw
-        print(f"search {searches:02d}/{MAX_SEARCHES}  {query}")
+        sys.stdout.write(f"search {searches:02d}/{MAX_SEARCHES}  {query}" + "\n")
         return raw
 
     failures = []
@@ -276,15 +348,22 @@ def main():
         expect = {"signature": sig}
         if best:
             chosen_sig = backend._sig_label(backend._version_sig(best.get("title", "")))
-            expect.update({"videoId": best["videoId"], "video_title": best.get("title", ""),
-                           "duration": best.get("duration", "")})
+            expect.update(
+                {
+                    "videoId": best["videoId"],
+                    "video_title": best.get("title", ""),
+                    "duration": best.get("duration", ""),
+                }
+            )
             if chosen_sig != sig:
                 failures.append(f"{row['id']}: matched signature {chosen_sig} != source {sig}")
-            print(f"ok   {row['id']}: {sig} -> {best['videoId']} | {best.get('title', '')}")
+            sys.stdout.write(
+                f"ok   {row['id']}: {sig} -> {best['videoId']} | {best.get('title', '')}" + "\n"
+            )
         else:
             cls = fixture_lib.skip_class(last_error)
             expect.update({"skip": cls, "skip_reason": last_error[:200]})
-            print(f"skip {row['id']}: {sig} -> {cls} | {last_error[:120]}")
+            sys.stdout.write(f"skip {row['id']}: {sig} -> {cls} | {last_error[:120]}" + "\n")
         row["queries"] = queries
         row["expect"] = expect
 
@@ -309,10 +388,16 @@ def main():
     data = {
         "version": 1,
         "recorded_at": time.strftime("%Y-%m-%d"),
-        "playlist": {"id": sp.get("playlist_id", ""), "name": sp.get("playlist_name", ""),
-                     "declared_total": sp.get("declared_total", 0)},
-        "search_budget": {"real_searches": searches, "limit": MAX_SEARCHES,
-                          "spacing_ms": int(SPACING_S * 1000)},
+        "playlist": {
+            "id": sp.get("playlist_id", ""),
+            "name": sp.get("playlist_name", ""),
+            "declared_total": sp.get("declared_total", 0),
+        },
+        "search_budget": {
+            "real_searches": searches,
+            "limit": MAX_SEARCHES,
+            "spacing_ms": int(SPACING_S * 1000),
+        },
         "rows": rows,
         "responses": compact,
     }
@@ -320,7 +405,7 @@ def main():
     with open(OUT, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=1)
     size = os.path.getsize(OUT)
-    print(f"wrote {OUT} rows={len(rows)} searches={searches} bytes={size}")
+    sys.stdout.write(f"wrote {OUT} rows={len(rows)} searches={searches} bytes={size}" + "\n")
 
 
 if __name__ == "__main__":

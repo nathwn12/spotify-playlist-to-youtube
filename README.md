@@ -5,7 +5,7 @@
 <p align="center"><strong>Copy a public Spotify playlist into YouTube Music without an API key.</strong></p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/platform-windows%20x64-blue" alt="platform">
+  <img src="https://img.shields.io/badge/platform-Windows%20x64-blue" alt="platform">
   <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT">
 </p>
 
@@ -21,7 +21,7 @@ sp2yt moves a public Spotify playlist into YouTube Music with no API key and no 
 
 Download `sp2yt.exe` from the [latest release](https://github.com/nathwn12/spotify-playlist-to-youtube/releases/latest) and run it. One portable executable: no installer, no Python and no console window.
 
-To run the source instead, use `scripts\sp2yt-start.cmd` or `python3 backend.py`, then open http://127.0.0.1:8787. Python 3.12+ with the standard library only.
+To run the source instead, use `scripts\sp2yt-start.cmd` or `python3 backend.py`, then open [http://127.0.0.1:8787](http://127.0.0.1:8787). Python 3.12+ with the standard library only.
 
 Pin an exact version:
 
@@ -29,7 +29,7 @@ Pin an exact version:
 git clone https://github.com/nathwn12/spotify-playlist-to-youtube
 cd spotify-playlist-to-youtube
 git checkout <release-tag>
-```
+```text
 
 Use the `v`-prefixed release tag for the version you want. The current version is `APP_VERSION` in `backend.py` (the same value served by `GET /health`); released versions are the dated headings in [CHANGELOG.md](CHANGELOG.md).
 
@@ -76,11 +76,11 @@ The cookie is never logged; audit lines record lengths and flags only.
 ```bat
 scripts\acceptance.cmd
 python3 -m ruff check .
-```
+```text
 
 The gate replays the recorded fixtures and every offline check, then prints `acceptance: all gates green`. The build lane runs the same gate before it compiles the portable exe.
 
-```
+```text
 sp2yt/
 ├── backend.py, app.py, watchdog.py
 ├── index.html    the page
@@ -88,7 +88,7 @@ sp2yt/
 ├── tests/        fixtures and checks
 ├── docs/         protocol
 └── assets/       images
-```
+```text
 
 ## Status
 

@@ -32,27 +32,60 @@ UNVERIFIED_WORDS = ("unverified", "inconclusive", "not verified", "unconfirmed")
 
 
 def vid(i: int) -> str:
-    return "T%010d" % i
+    return f"T{i:010d}"
 
 
 def source_tracks(n=TRACKS):
-    return [{"uri": "spotify:track:%022d" % i, "title": "Test Track %03d" % i,
-             "artist": "Test Artist %03d" % i, "duration_ms": 180000 + i}
-            for i in range(1, n + 1)]
+    return [
+        {
+            "uri": f"spotify:track:{i:022d}",
+            "title": f"Test Track {i:03d}",
+            "artist": f"Test Artist {i:03d}",
+            "duration_ms": 180000 + i,
+        }
+        for i in range(1, n + 1)
+    ]
 
 
 def search_sections(i: int):
-    return [{"musicShelfRenderer": {"contents": [{"musicResponsiveListItemRenderer": {
-        "playlistItemData": {"videoId": vid(i)},
-        "flexColumns": [
-            {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [
-                {"text": "Test Track %03d" % i}]}}},
-            {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [
-                {"text": "Song"}, {"text": " \u2022 "}, {"text": "Test Artist %03d" % i}]}}},
-        ],
-        "fixedColumns": [{"musicResponsiveListItemFixedColumnRenderer": {"text": {"runs": [
-            {"text": "3:00"}]}}}],
-    }}]}}]
+    return [
+        {
+            "musicShelfRenderer": {
+                "contents": [
+                    {
+                        "musicResponsiveListItemRenderer": {
+                            "playlistItemData": {"videoId": vid(i)},
+                            "flexColumns": [
+                                {
+                                    "musicResponsiveListItemFlexColumnRenderer": {
+                                        "text": {"runs": [{"text": f"Test Track {i:03d}"}]}
+                                    }
+                                },
+                                {
+                                    "musicResponsiveListItemFlexColumnRenderer": {
+                                        "text": {
+                                            "runs": [
+                                                {"text": "Song"},
+                                                {"text": " \u2022 "},
+                                                {"text": f"Test Artist {i:03d}"},
+                                            ]
+                                        }
+                                    }
+                                },
+                            ],
+                            "fixedColumns": [
+                                {
+                                    "musicResponsiveListItemFixedColumnRenderer": {
+                                        "text": {"runs": [{"text": "3:00"}]}
+                                    }
+                                }
+                            ],
+                        }
+                    }
+                ]
+            }
+        }
+    ]
 
 
 class MissingResponse(BaseException):
@@ -67,7 +100,7 @@ class Resp:
         self.status = status
 
     def read(self, *a):
-        return self._body[:a[0]] if a else self._body
+        return self._body[: a[0]] if a else self._body
 
     def __enter__(self):
         return self
@@ -81,15 +114,14 @@ def json_resp(obj):
 
 
 class Upstream:
-
     def __init__(self, tracks, paging_broken=False):
         self.tracks = tracks
         self.paging_broken = paging_broken
-        self.playlist = []          # what the playlist really holds, in order
-        self.appends = []           # every id an ACTION_ADD_VIDEO asked for
-        self.refused_adds = []      # ids YTM already held (a real edit_playlist refuses those)
+        self.playlist = []  # what the playlist really holds, in order
+        self.appends = []  # every id an ACTION_ADD_VIDEO asked for
+        self.refused_adds = []  # ids YTM already held (a real edit_playlist refuses those)
         self.calls = []
-        self.continuations = []     # continuation tokens the code asked for
+        self.continuations = []  # continuation tokens the code asked for
         self.searches = {}
         for i in range(1, len(tracks) + 1):
             src = tracks[i - 1]
@@ -122,25 +154,34 @@ class Upstream:
         if "open.spotify.com/api/server-time" in url:
             return json_resp({"serverTime": int(time.time())})
         if "open.spotify.com/api/token" in url:
-            return json_resp({"accessToken": "test-anon-token",
-                              "accessTokenExpirationTimestampMs": int((time.time() + 3600) * 1000)})
+            return json_resp(
+                {
+                    "accessToken": "test-anon-token",
+                    "accessTokenExpirationTimestampMs": int((time.time() + 3600) * 1000),
+                }
+            )
         if url.rstrip("/") == "https://open.spotify.com":
             return Resp(self.home_html())
         raise MissingResponse("no fake for " + url)
 
     def home_html(self):
-        return ('<html><script src="' + BUNDLE_JS + '"></script></html>')
+        return '<html><script src="' + BUNDLE_JS + '"></script></html>'
 
     def bundle_js(self):
         qhash = "0" * 64
-        return ('var a={secret:"test-secret",version:5};'
-                'var b=["fetchPlaylist","query","' + qhash + '"];')
+        return (
+            'var a={secret:"test-secret",version:5};'
+            'var b=["fetchPlaylist","query","' + qhash + '"];'
+        )
 
     def embed(self):
         entity = {"title": "Scale Test 500", "coverArt": {"sources": []}}
         page = {"props": {"pageProps": {"state": {"data": {"entity": entity}}}}}
-        return Resp('<html><script id="__NEXT_DATA__" type="application/json">'
-                    + json.dumps(page) + "</script></html>")
+        return Resp(
+            '<html><script id="__NEXT_DATA__" type="application/json">'
+            + json.dumps(page)
+            + "</script></html>"
+        )
 
     def pathfinder(self, url):
         qs = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
@@ -148,17 +189,31 @@ class Upstream:
         off = int(variables.get("offset", 0) or 0)
         limit = int(variables.get("limit", PAGE) or PAGE)
         items = []
-        for src in self.tracks[off:off + limit]:
-            items.append({"itemV2": {"data": {
-                "__typename": "Track",
-                "uri": src["uri"],
-                "name": src["title"],
-                "artists": {"items": [{"profile": {"name": src["artist"]}}]},
-                "trackDuration": {"totalMilliseconds": src["duration_ms"]},
-            }}})
-        return json_resp({"data": {"playlistV2": {
-            "__typename": "Playlist", "name": "Scale Test 500",
-            "content": {"totalCount": len(self.tracks), "items": items}}}})
+        for src in self.tracks[off : off + limit]:
+            items.append(
+                {
+                    "itemV2": {
+                        "data": {
+                            "__typename": "Track",
+                            "uri": src["uri"],
+                            "name": src["title"],
+                            "artists": {"items": [{"profile": {"name": src["artist"]}}]},
+                            "trackDuration": {"totalMilliseconds": src["duration_ms"]},
+                        }
+                    }
+                }
+            )
+        return json_resp(
+            {
+                "data": {
+                    "playlistV2": {
+                        "__typename": "Playlist",
+                        "name": "Scale Test 500",
+                        "content": {"totalCount": len(self.tracks), "items": items},
+                    }
+                }
+            }
+        )
 
     def search(self, body):
         q = str(body.get("query", ""))
@@ -192,26 +247,37 @@ class Upstream:
             start = int(re.sub(r"\D", "", token) or 0)
         else:
             start = 0
-        page = held[start:start + PAGE]
-        shelf = {"contents": [{"musicResponsiveListItemRenderer": {"playlistItemData": {"videoId": v}}}
-                              for v in page]}
+        page = held[start : start + PAGE]
+        shelf = {
+            "contents": [
+                {"musicResponsiveListItemRenderer": {"playlistItemData": {"videoId": v}}}
+                for v in page
+            ]
+        }
         if start + len(page) < len(held):
-            shelf["continuations"] = [{"nextContinuationData": {"continuation": "page:%d" % (start + len(page))}}]
+            shelf["continuations"] = [
+                {"nextContinuationData": {"continuation": f"page:{start + len(page):d}"}}
+            ]
         return json_resp({"contents": {"musicPlaylistShelfRenderer": shelf}})
 
 
 class ScaleReport(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="sp2yt-scale-")
-        self._saved = {k: getattr(backend, k) for k in ("LOGF", "CREATEDF", "_SEARCH_CACHE", "_SP_TOK", "_SP_BUNDLE")}
+        self._saved = {
+            k: getattr(backend, k)
+            for k in ("LOGF", "CREATEDF", "_SEARCH_CACHE", "_SP_TOK", "_SP_BUNDLE")
+        }
         backend.LOGF = os.path.join(self.tmp, "server.log")
         backend.CREATEDF = os.path.join(self.tmp, "created.json")
         backend._SEARCH_CACHE = {}
         backend._SP_TOK = {"token": "", "exp_ms": 0}
         backend._SP_BUNDLE = {"js": "", "qhash": "", "at": 0.0}
         self.waits = []
-        self._seams = [mock.patch.object(backend, "_pause", lambda s: None),
-                       mock.patch.object(backend, "_standby_wait", self._wait, create=True)]
+        self._seams = [
+            mock.patch.object(backend, "_pause", return_value=None),
+            mock.patch.object(backend, "_standby_wait", self._wait, create=True),
+        ]
         for p in self._seams:
             p.start()
 
@@ -234,59 +300,61 @@ class ScaleReport(unittest.TestCase):
     def test_a_500_track_transfer_reports_every_track_it_really_holds(self):
         upstream = Upstream(source_tracks())
         snap = self.transfer(upstream)
-        self.assertEqual(snap["phase"], "done", snap.get("error"))
-        self.assertEqual(len(upstream.playlist), TRACKS)
-        self.assertEqual(snap["total"], TRACKS)
-        self.assertEqual(snap["landed"], TRACKS)
-        self.assertEqual(snap["refused"], 0)
-        self.assertEqual(snap["missing"], 0)
-        self.assertEqual(snap["playlist_count"], TRACKS)
-        self.assertIn("holds %d" % TRACKS, snap["summary"])
+        assert snap["phase"] == "done", snap.get("error")
+        assert len(upstream.playlist) == TRACKS
+        assert snap["total"] == TRACKS
+        assert snap["landed"] == TRACKS
+        assert snap["refused"] == 0
+        assert snap["missing"] == 0
+        assert snap["playlist_count"] == TRACKS
+        assert f"holds {TRACKS:d}" in snap["summary"]
 
     def test_the_served_ledger_agrees_with_the_summary(self):
         upstream = Upstream(source_tracks())
         snap = self.transfer(upstream)
-        self.assertEqual(snap["phase"], "done", snap.get("error"))
+        assert snap["phase"] == "done", snap.get("error")
         rows = snap["rows"]
-        self.assertEqual(len(rows), TRACKS)
+        assert len(rows) == TRACKS
         states = {}
         for row in rows:
             states[row.get("state")] = states.get(row.get("state"), 0) + 1
-        self.assertEqual(states.get("landed", 0), TRACKS, states)
-        self.assertEqual(states.get("refused", 0), 0, states)
-        self.assertEqual(states.get("missing", 0), 0, states)
-        self.assertEqual(snap["landed"], states.get("landed", 0))
-        self.assertEqual(snap["refused"], states.get("refused", 0))
-        self.assertEqual(snap["missing"], states.get("missing", 0))
+        assert states.get("landed", 0) == TRACKS, states
+        assert states.get("refused", 0) == 0, states
+        assert states.get("missing", 0) == 0, states
+        assert snap["landed"] == states.get("landed", 0)
+        assert snap["refused"] == states.get("refused", 0)
+        assert snap["missing"] == states.get("missing", 0)
         wrong = [r for r in rows if r.get("state") in ("refused", "missing")][:5]
-        self.assertEqual(wrong, [])
+        assert wrong == []
 
     def test_an_incomplete_read_back_never_reports_tracks_as_absent(self):
         upstream = Upstream(source_tracks(), paging_broken=True)
         snap = self.transfer(upstream)
-        self.assertEqual(len(upstream.playlist), CREATE_INLINE + PAGE)
-        self.assertEqual(len(upstream.appends), PAGE)
-        self.assertEqual(snap["landed"], PAGE)
-        self.assertEqual(snap["refused"], 0)
-        self.assertEqual(snap["missing"], 0)
+        assert len(upstream.playlist) == CREATE_INLINE + PAGE
+        assert len(upstream.appends) == PAGE
+        assert snap["landed"] == PAGE
+        assert snap["refused"] == 0
+        assert snap["missing"] == 0
         rest = [r for r in snap["rows"] if r.get("state") != "landed"]
-        self.assertEqual(len(rest), TRACKS - PAGE)
+        assert len(rest) == TRACKS - PAGE
         for row in rest:
             blob = (str(row.get("state", "")) + " " + str(row.get("status", ""))).lower()
-            self.assertTrue(any(w in blob for w in UNVERIFIED_WORDS),
-                            "row %r claims a state it cannot prove" % (row,))
+            assert any(w in blob for w in UNVERIFIED_WORDS), (
+                f"row {row!r} claims a state it cannot prove"
+            )
         summary = snap["summary"]
-        self.assertTrue(any(w in summary.lower() for w in UNVERIFIED_WORDS), summary)
-        self.assertIn(str(TRACKS - PAGE), summary)
-        self.assertNotIn("%d refused" % (TRACKS - PAGE), summary)
-        self.assertNotIn("%d missing" % (TRACKS - PAGE), summary)
-        self.assertNotIn("refused %d" % (TRACKS - PAGE), summary)
-        self.assertNotIn("missing %d" % (TRACKS - PAGE), summary)
-        self.assertEqual(sorted(upstream.appends), sorted(set(upstream.appends)),
-                         "a copy was appended twice off an incomplete read")
-        self.assertTrue(self.waits, "the run never stood by")
-        self.assertEqual(snap["state"], "gaveup")
-        self.assertEqual(len(self.waits), backend.RUN_RETRY_MAX)
+        assert any(w in summary.lower() for w in UNVERIFIED_WORDS), summary
+        assert str(TRACKS - PAGE) in summary
+        assert f"{TRACKS - PAGE:d} refused" not in summary
+        assert f"{TRACKS - PAGE:d} missing" not in summary
+        assert f"refused {TRACKS - PAGE:d}" not in summary
+        assert f"missing {TRACKS - PAGE:d}" not in summary
+        assert sorted(upstream.appends) == sorted(set(upstream.appends)), (
+            "a copy was appended twice off an incomplete read"
+        )
+        assert self.waits, "the run never stood by"
+        assert snap["state"] == "gaveup"
+        assert len(self.waits) == backend.RUN_RETRY_MAX
 
 
 if __name__ == "__main__":
