@@ -3,7 +3,9 @@
 # This is not a package: the app is standard library only, ships as one
 # PyInstaller exe, and is never installed. There is no [project] table, no
 # dependency list, no lockfile and no resolver, because there is nothing to
-# resolve. The declared interpreter floor is Python 3.12+, stated for the
+# resolve. The only version cell is APP_VERSION in backend.py (served by GET
+# /health); this file is lint config, not a package manifest.
+# The declared interpreter floor is Python 3.12+, stated for the
 # linter by target-version below and in README.md / AGENTS.md.
 [tool.ruff]
 target-version = "py312"

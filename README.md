@@ -31,7 +31,7 @@ cd spotify-playlist-to-youtube
 git checkout <release-tag>
 ```text
 
-Use the `v`-prefixed release tag for the version you want. The current version is `APP_VERSION` in `backend.py` (the same value served by `GET /health`); released versions are the dated headings in [CHANGELOG.md](CHANGELOG.md).
+The `v`-prefixed tags mark source versions. The published release is attached to a separate `sp2yt` tag, so use that tag for the released exe and a `v`-prefixed tag to pin source. The single version cell is `APP_VERSION` in `backend.py` — the same value served by `GET /health`; released versions are the dated headings in [CHANGELOG.md](CHANGELOG.md).
 
 ## Use it
 
@@ -78,7 +78,7 @@ scripts\acceptance.cmd
 python3 -m ruff check .
 ```text
 
-The gate replays the recorded fixtures and every offline check, then prints `acceptance: all gates green`. The build lane runs the same gate before it compiles the portable exe.
+The gate is exactly `scripts\acceptance.cmd` — the same command CI runs. It replays the recorded fixtures and every offline check through a scratch app-data root, then prints `acceptance: all gates green`. The build lane runs the same gate before it compiles the portable exe. `python -m ruff check .` is an optional local lint configured in `pyproject.toml`; it is not the gate and CI does not run it.
 
 ```text
 sp2yt/
