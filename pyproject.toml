@@ -26,3 +26,7 @@ ignore = ["E501", "UP031"]
 # `ruff format` reads line-length from [tool.ruff] above and otherwise uses its
 # defaults (double quotes, magic trailing comma honoured). It has not been run
 # over the tree: the code is hand-wrapped, and a whole-file reflow is not a fix.
+
+[tool.nstack.version]
+file = "backend.py"
+attr = "APP_VERSION"
