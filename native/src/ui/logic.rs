@@ -1,7 +1,9 @@
 use std::ops::Range;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use eframe::egui::{Key, Modifiers};
 use serde::{Deserialize, Serialize};
+use sha1::{Digest, Sha1};
 
 use crate::model::{Counts, ErrKind, Outcome, Row, RunView};
 
@@ -663,6 +665,287 @@ pub fn hint_for(
             format!("resumed {} of {}", group_digits(done), group_digits(total))
         })
     }
+}
+
+// ---------------------------------------------------------------------------
+// Cookie clipboard / connection presentation.
+// Values never leave this module as plain text: only names, domains and a
+// four-character tail are exposed for display.
+// ---------------------------------------------------------------------------
+
+const YT_AUTH_NAMES: [&str; 8] = [
+    "SAPISID",
+    "__Secure-3PAPISID",
+    "__Secure-1PAPISID",
+    "__Secure-3PSID",
+    "SID",
+    "HSID",
+    "SSID",
+    "APISID",
+];
+
+fn is_auth_name(name: &str) -> bool {
+    YT_AUTH_NAMES
+        .iter()
+        .any(|known| name.eq_ignore_ascii_case(known))
+}
+
+fn masked_tail(value: &str) -> String {
+    let chars: Vec<char> = value.trim().chars().collect();
+    if chars.len() < 8 {
+        return "…".to_owned();
+    }
+    let start = chars.len() - 4;
+    format!("…{}", chars[start..].iter().collect::<String>())
+}
+
+fn push_unique(list: &mut Vec<String>, item: String) {
+    if !list
+        .iter()
+        .any(|existing| existing.eq_ignore_ascii_case(&item))
+    {
+        list.push(item);
+    }
+}
+
+fn push_auth(list: &mut Vec<(String, String)>, name: &str, value: &str) {
+    let name = name.to_owned();
+    if let Some(entry) = list
+        .iter_mut()
+        .find(|(existing, _)| existing.eq_ignore_ascii_case(&name))
+    {
+        entry.1 = masked_tail(value);
+    } else {
+        list.push((name, masked_tail(value)));
+    }
+}
+
+/// Everything the UI is allowed to show about a pasted cookie export.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CookieSummary {
+    pub cookies: usize,
+    pub domains: Vec<String>,
+    /// (name, masked tail) - never a whole value.
+    pub auth: Vec<(String, String)>,
+}
+
+impl CookieSummary {
+    /// Wrapped lines drawn inside the fixed-height paste box.
+    pub fn lines(&self) -> Vec<String> {
+        let mut out = vec![format!("{} cookies", self.cookies)];
+        if !self.domains.is_empty() {
+            out.push(format!("domains: {}", self.domains.join(", ")));
+        }
+        if !self.auth.is_empty() {
+            let names: Vec<String> = self
+                .auth
+                .iter()
+                .map(|(name, tail)| format!("{name}={tail}"))
+                .collect();
+            out.push(format!("auth: {}", names.join(", ")));
+        }
+        out
+    }
+
+    pub fn auth_names(&self) -> Vec<String> {
+        self.auth.iter().map(|(name, _)| name.clone()).collect()
+    }
+
+    /// "12 cookies, .youtube.com" - used by the clipboard offer line.
+    pub fn count_domain(&self) -> String {
+        let domain = self
+            .domains
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "cookie header".to_owned());
+        format!("{} cookies, {}", self.cookies, domain)
+    }
+
+    /// "12 cookies, .youtube.com, SAPISID" - the success banner, names only.
+    pub fn banner(&self) -> String {
+        let base = self.count_domain();
+        match self.auth_names().first() {
+            Some(name) => format!("{base}, {name}"),
+            None => base,
+        }
+    }
+}
+
+/// Display-only parse of a cookie export. It counts rows/pairs and records
+/// domains and auth names; validation stays in the store parser.
+pub fn cookie_summary(text: &str) -> CookieSummary {
+    let mut out = CookieSummary::default();
+    let lower = text.to_ascii_lowercase();
+    let netscape = lower.contains("# netscape http cookie file")
+        || lower.contains("#httponly_")
+        || text.contains('\t');
+    if netscape {
+        for line in text.lines() {
+            let mut line = line.trim();
+            if let Some(rest) = line.strip_prefix("#HttpOnly_") {
+                line = rest.trim();
+            }
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let fields: Vec<&str> = line
+                .split(|c: char| c == '\t' || c.is_whitespace())
+                .filter(|part| !part.is_empty())
+                .collect();
+            if fields.len() < 7 {
+                continue;
+            }
+            out.cookies += 1;
+            push_unique(&mut out.domains, fields[0].to_owned());
+            if is_auth_name(fields[5]) {
+                push_auth(&mut out.auth, fields[5], fields[6]);
+            }
+        }
+    } else {
+        let mut body = text.trim();
+        if body.len() >= 7 && body[..7].eq_ignore_ascii_case("cookie:") {
+            body = body[7..].trim();
+        }
+        for pair in body.split(';') {
+            if let Some((name, value)) = pair.split_once('=') {
+                let name = name.trim();
+                if name.is_empty() {
+                    continue;
+                }
+                out.cookies += 1;
+                if is_auth_name(name) {
+                    push_auth(&mut out.auth, name, value.trim());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A plausible YouTube Music cookie export, without validating values.
+pub fn is_cookie_export(text: &str) -> bool {
+    if text.trim().is_empty() {
+        return false;
+    }
+    let lower = text.to_ascii_lowercase();
+    let netscape = lower.contains("# netscape http cookie file") || lower.contains("#httponly_");
+    let yt = lower.contains("youtube.com")
+        || YT_AUTH_NAMES
+            .iter()
+            .any(|name| lower.contains(&format!("{name}=")));
+    netscape && yt
+        || lower.starts_with("cookie:") && yt
+        || yt && (text.contains('\t') || text.contains('\n'))
+}
+
+pub fn cookie_fingerprint(text: &str) -> String {
+    let digest = Sha1::digest(text.as_bytes());
+    digest
+        .iter()
+        .take(8)
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// One pending, non-stacking offer. A changed export replaces it; the same
+/// text is never offered twice while last_hash remembers it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClipboardOffer {
+    pub hash: String,
+    /// Raw export, held in memory only - never rendered.
+    pub raw: String,
+    pub summary: CookieSummary,
+    pub source: String,
+}
+
+pub fn make_offer(
+    last_hash: Option<&str>,
+    text: Option<&str>,
+    source: &str,
+) -> Option<ClipboardOffer> {
+    let text = text?;
+    if !is_cookie_export(text) {
+        return None;
+    }
+    let hash = cookie_fingerprint(text);
+    if last_hash == Some(hash.as_str()) {
+        return None;
+    }
+    Some(ClipboardOffer {
+        hash,
+        raw: text.to_owned(),
+        summary: cookie_summary(text),
+        source: source.to_owned(),
+    })
+}
+
+pub fn offer_line(summary: &CookieSummary) -> String {
+    format!("Cookie export on the clipboard: {}", summary.count_domain())
+}
+
+pub fn connection_banner(summary: &CookieSummary) -> String {
+    format!("Connected — {}", summary.banner())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectionTone {
+    Accent,
+    Muted,
+    Warn,
+}
+
+pub fn connection_chip(
+    verified: bool,
+    checking: bool,
+    expired: bool,
+    failed: bool,
+) -> (&'static str, ConnectionTone) {
+    if expired {
+        ("Cookie expired", ConnectionTone::Warn)
+    } else if failed {
+        ("Cookie refused", ConnectionTone::Warn)
+    } else if verified {
+        ("Connected", ConnectionTone::Accent)
+    } else if checking {
+        ("Checking", ConnectionTone::Muted)
+    } else {
+        ("Not connected", ConnectionTone::Muted)
+    }
+}
+
+pub fn sheet_title(verified: bool) -> &'static str {
+    if verified {
+        "Connected"
+    } else {
+        "Connect YouTube Music"
+    }
+}
+
+pub fn scan_report(watch_folder: &str, found: bool) -> String {
+    let folder = if watch_folder.trim().is_empty() {
+        "no watch folder set"
+    } else {
+        watch_folder.trim()
+    };
+    let searched = format!("looked in Desktop, Downloads and {folder}");
+    if found {
+        searched
+    } else {
+        format!("{searched}: no cookie export found")
+    }
+}
+
+pub fn clock_label() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() % 86_400)
+        .unwrap_or(0);
+    format!(
+        "{:02}:{:02}:{:02}",
+        secs / 3600,
+        (secs / 60) % 60,
+        secs % 60
+    )
 }
 
 #[cfg(test)]
