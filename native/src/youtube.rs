@@ -1,0 +1,1393 @@
+//! YouTube Music: cookie check, InnerTube search, create, add, read, cover.
+
+use std::future::Future;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use async_trait::async_trait;
+use reqwest::header::{HeaderMap, HeaderValue};
+use reqwest::{Body, StatusCode};
+use serde_json::{json, Value};
+use sha1::{Digest, Sha1};
+
+use crate::model::{
+    AddReply, AppError, Candidate, CreateReply, ErrKind, PlaylistRead, Privacy, Result,
+    SharedStore, YtApi,
+};
+
+const YT_KEY: &str = "AIzaSyC9XL3ZjWddXya6X74dJoCTL-WEYFDNX30";
+const YT_ORIGIN: &str = "https://music.youtube.com";
+const CLIENT_NAME: &str = "WEB_REMIX";
+const CLIENT_VERSION: &str = "1.20251027.01.00";
+const HL: &str = "en";
+const GL: &str = "US";
+const SEARCH_PARAMS: &str = "EgWKAQIIAWoQEAMQBBAJEAkQBRAK";
+const TIMEOUT_SECS: u64 = 25;
+const PROBE_TIMEOUT_SECS: u64 = 20;
+const COVER_TIMEOUT_SECS: u64 = 10;
+const SEARCH_BATCH_MAX: usize = 25;
+const WORKERS_MAX: usize = 10;
+const CREATE_INLINE_MAX: usize = 50;
+const PLAYLIST_PAGE_MAX: usize = 200;
+const PLAYLIST_PAGE_TRIES: usize = 2;
+const COVER_MAX: usize = 8 * 1024 * 1024;
+const DUPLICATE_TOAST: &str = "already in the playlist";
+
+#[derive(Clone)]
+pub struct Client {
+    store: SharedStore,
+    http: reqwest::Client,
+}
+
+impl Client {
+    pub fn new(store: SharedStore) -> Self {
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(TIMEOUT_SECS))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        Self { store, http }
+    }
+
+    fn cookie(&self) -> Result<String> {
+        let raw = self.store.vault_get("yt").unwrap_or_default();
+        let c = normalize_cookie(&raw);
+        if c.is_empty() {
+            Err(AppError::auth(
+                "no YouTube Music cookie saved — upload a full Cookie from music.youtube.com",
+            ))
+        } else {
+            Ok(c)
+        }
+    }
+
+    fn headers(&self) -> Result<HeaderMap> {
+        Self::headers_for(&self.cookie()?)
+    }
+
+    fn search_headers() -> Result<HeaderMap> {
+        // InnerTube search is anonymous: sending a cookie changes neither the reply nor its shape.
+        let mut h = HeaderMap::new();
+        put_header(&mut h, "content-type", "application/json")?;
+        put_header(&mut h, "user-agent", "Mozilla/5.0")?;
+        put_header(&mut h, "origin", YT_ORIGIN)?;
+        put_header(&mut h, "referer", &format!("{}/", YT_ORIGIN))?;
+        Ok(h)
+    }
+
+    fn headers_for(cookie: &str) -> Result<HeaderMap> {
+        let auth = sapisid_hash(cookie)?;
+        let mut h = HeaderMap::new();
+        put_header(&mut h, "content-type", "application/json")?;
+        put_header(&mut h, "user-agent", "Mozilla/5.0")?;
+        put_header(&mut h, "origin", YT_ORIGIN)?;
+        put_header(&mut h, "referer", &format!("{}/", YT_ORIGIN))?;
+        put_header(&mut h, "cookie", cookie)?;
+        put_header(&mut h, "authorization", &auth)?;
+        put_header(&mut h, "x-origin", YT_ORIGIN)?;
+        Ok(h)
+    }
+
+    async fn send_body(
+        &self,
+        url: &str,
+        headers: HeaderMap,
+        body: Body,
+        timeout: Duration,
+    ) -> Result<(StatusCode, String)> {
+        let resp = self
+            .http
+            .post(url)
+            .headers(headers)
+            .body(body)
+            .timeout(timeout)
+            .send()
+            .await
+            .map_err(|e| transport_error(&e))?;
+        let status = resp.status();
+        let text = resp.text().await.map_err(|e| transport_error(&e))?;
+        Ok((status, text))
+    }
+
+    async fn post(
+        &self,
+        url: &str,
+        headers: HeaderMap,
+        body: &Value,
+        timeout: Duration,
+    ) -> Result<(StatusCode, String)> {
+        let data = serde_json::to_vec(body)
+            .map_err(|e| AppError::parse(format!("request encoding failed: {}", e)))?;
+        self.send_body(url, headers, Body::from(data), timeout)
+            .await
+    }
+
+    async fn search_once(&self, query: &str) -> Result<Vec<Candidate>> {
+        let key = search_key(query);
+        if let Some(hit) = self.store.search_cache_get(&key) {
+            return Ok(hit);
+        }
+        let body = json!({
+            "context": {"client": client()},
+            "query": query,
+            "params": SEARCH_PARAMS,
+        });
+        let (status, text) = self
+            .post(
+                &endpoint("search"),
+                Self::search_headers()?,
+                &body,
+                Duration::from_secs(TIMEOUT_SECS),
+            )
+            .await?;
+        if !status.is_success() {
+            return Err(status_error(status.as_u16(), false));
+        }
+        let j: Value = serde_json::from_str(&text)
+            .map_err(|_| AppError::parse("search reply was not JSON"))?;
+        let cands = candidates_from_search_json(&j);
+        let _ = self.store.search_cache_put(&key, &cands);
+        Ok(cands)
+    }
+
+    async fn cover_start(&self, headers: HeaderMap) -> Result<String> {
+        let resp = self
+            .http
+            .post(format!(
+                "{}/playlist_image_upload/playlist_custom_thumbnail?authuser=0",
+                YT_ORIGIN
+            ))
+            .headers(headers)
+            .body(Body::from(Vec::new()))
+            .timeout(Duration::from_secs(TIMEOUT_SECS))
+            .send()
+            .await
+            .map_err(|e| transport_error(&e))?;
+        if !resp.status().is_success() {
+            return Err(AppError::transient("cover upload start was refused"));
+        }
+        resp.headers()
+            .get("x-goog-upload-url")
+            .and_then(|v| v.to_str().ok())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .ok_or_else(|| AppError::parse("cover upload start carried no upload URL"))
+    }
+
+    async fn fetch_image(&self, url: &str) -> Result<(Vec<u8>, &'static str)> {
+        let mut resp = self
+            .http
+            .get(url)
+            .header("user-agent", "Mozilla/5.0")
+            .timeout(Duration::from_secs(COVER_TIMEOUT_SECS))
+            .send()
+            .await
+            .map_err(|e| transport_error(&e))?;
+        if resp.status() != StatusCode::OK {
+            return Err(AppError::transient("cover download was refused"));
+        }
+        let mut img = Vec::new();
+        loop {
+            let chunk = resp.chunk().await.map_err(|e| transport_error(&e))?;
+            match chunk {
+                None => break,
+                Some(b) => {
+                    img.extend_from_slice(&b);
+                    if img.len() > COVER_MAX {
+                        return Err(AppError::transient("cover image is too large"));
+                    }
+                }
+            }
+        }
+        if img.is_empty() {
+            return Err(AppError::transient("cover download was empty"));
+        }
+        let ctype = if img.starts_with(&[0xFF, 0xD8, 0xFF]) {
+            "image/jpeg"
+        } else if img.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+            "image/png"
+        } else {
+            return Err(AppError::parse("cover download was not a JPEG or PNG"));
+        };
+        Ok((img, ctype))
+    }
+}
+
+#[async_trait]
+impl YtApi for Client {
+    async fn search(&self, query: &str) -> Result<Vec<Candidate>> {
+        self.search_once(query).await
+    }
+
+    async fn search_batch(
+        &self,
+        queries: Vec<String>,
+        workers: usize,
+    ) -> Vec<Result<Vec<Candidate>>> {
+        let client = self.clone();
+        batch_with(queries, workers, SEARCH_BATCH_MAX, move |q| {
+            let c = client.clone();
+            async move { c.search_once(&q).await }
+        })
+        .await
+    }
+
+    async fn create_playlist(
+        &self,
+        title: &str,
+        privacy: Privacy,
+        video_ids: &[String],
+    ) -> Result<CreateReply> {
+        let inline: Vec<&str> = video_ids
+            .iter()
+            .map(String::as_str)
+            .filter(|s| !s.is_empty())
+            .take(CREATE_INLINE_MAX)
+            .collect();
+        let body = json!({
+            "context": {"client": client()},
+            "title": title,
+            "description": "",
+            "privacyStatus": privacy.as_yt(),
+            "videoIds": inline,
+        });
+        let (status, text) = match self
+            .post(
+                &endpoint("playlist/create"),
+                self.headers()?,
+                &body,
+                Duration::from_secs(TIMEOUT_SECS),
+            )
+            .await
+        {
+            Ok(x) => x,
+            Err(e) => return Err(AppError::write(format!(
+                "the playlist create's reply was lost ({}), so the app cannot tell whether a playlist with this title was made. Nothing else was sent. Check your YouTube Music library: if that playlist is there, keep it — its link is in the address bar, and adding what is missing by hand finishes the transfer; if it is not there, nothing was created. This app will not create a second playlist while it cannot tell which happened",
+                e.msg
+            ))),
+        };
+        let code = status.as_u16();
+        if code == 429 || code >= 500 {
+            return Err(AppError::write(
+                "the playlist create's reply was lost, so the app cannot tell whether a playlist with this title was made. Nothing else was sent. Check your YouTube Music library before creating another",
+            ));
+        }
+        if !status.is_success() {
+            return Err(status_error(code, true));
+        }
+        let plid = serde_json::from_str::<Value>(&text)
+            .ok()
+            .and_then(|v| {
+                v.get("playlistId")
+                    .or_else(|| v.get("playlistID"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                AppError::write(
+                    "the playlist create's reply carried no id, so the app cannot tell whether a playlist with this title was made. Nothing else was sent. Check your YouTube Music library before creating another",
+                )
+            })?;
+        Ok(CreateReply {
+            playlist_id: plid.clone(),
+            url: format!("{}/playlist?list={}", YT_ORIGIN, plid),
+            title: title.to_string(),
+        })
+    }
+
+    async fn add_one(&self, playlist_id: &str, video_id: &str) -> Result<AddReply> {
+        let body = json!({
+            "context": {"client": client()},
+            "playlistId": playlist_id,
+            "actions": [{
+                "action": "ACTION_ADD_VIDEO",
+                "addedVideoId": video_id,
+                "dedupeOption": "DEDUPE_OPTION_SKIP",
+            }],
+        });
+        let (status, text) = match self
+            .post(
+                &endpoint("browse/edit_playlist"),
+                self.headers()?,
+                &body,
+                Duration::from_secs(TIMEOUT_SECS),
+            )
+            .await
+        {
+            Ok(x) => x,
+            Err(e) => {
+                if e.kind == ErrKind::Transient || e.kind == ErrKind::Throttle {
+                    return Ok(AddReply::Unsure(format!(
+                        "add reply lost ({}) — not resending",
+                        e.msg
+                    )));
+                }
+                return Err(e);
+            }
+        };
+        let code = status.as_u16();
+        if code == 429 || code >= 500 {
+            return Ok(AddReply::Unsure(format!(
+                "add answered HTTP {} — not resending",
+                code
+            )));
+        }
+        if !status.is_success() {
+            return Err(status_error(code, true));
+        }
+        let st = reply_status(&text);
+        if st.starts_with("STATUS_DUPLICATE") || is_duplicate_reply(&text, &st) {
+            return Ok(AddReply::Duplicate);
+        }
+        if st.starts_with("STATUS_UNSURE") {
+            return Ok(AddReply::Unsure(
+                format!("add answered {} — not resending", st)
+                    .trim()
+                    .to_string(),
+            ));
+        }
+        if st.to_uppercase().contains("FAILED") {
+            return Err(AppError::write(format!(
+                "YouTube Music refused the add: {}",
+                st
+            )));
+        }
+        Ok(AddReply::Added)
+    }
+
+    async fn read_playlist(&self, playlist_id: &str) -> Result<PlaylistRead> {
+        let mut entries: Vec<String> = Vec::new();
+        let mut seen_tokens: Vec<String> = Vec::new();
+        let mut token = String::new();
+        for _page in 0..PLAYLIST_PAGE_MAX {
+            let mut body = json!({"context": {"client": client()}});
+            if token.is_empty() {
+                body["browseId"] = json!(vl_id(playlist_id));
+            } else {
+                body["continuation"] = json!(token);
+            }
+            let mut page: Option<Value> = None;
+            let mut last: Option<AppError> = None;
+            let tries = if token.is_empty() {
+                1
+            } else {
+                PLAYLIST_PAGE_TRIES
+            };
+            for attempt in 0..tries {
+                match self
+                    .post(
+                        &endpoint("browse"),
+                        self.headers()?,
+                        &body,
+                        Duration::from_secs(TIMEOUT_SECS),
+                    )
+                    .await
+                {
+                    Ok((status, text)) if status.is_success() => {
+                        match serde_json::from_str::<Value>(&text) {
+                            Ok(v) => {
+                                page = Some(v);
+                                break;
+                            }
+                            Err(_) => last = Some(AppError::parse("playlist page was not JSON")),
+                        }
+                    }
+                    Ok((status, _)) => last = Some(status_error(status.as_u16(), false)),
+                    Err(e) => last = Some(e),
+                }
+                if !token.is_empty() && attempt + 1 < tries {
+                    continue;
+                }
+                break;
+            }
+            let page = match page {
+                Some(v) => v,
+                None => {
+                    if token.is_empty() {
+                        return Err(last
+                            .unwrap_or_else(|| AppError::parse("playlist read produced no page")));
+                    }
+                    return Ok(partial(playlist_id, &entries));
+                }
+            };
+            let (items, conts) = match playlist_page(&page) {
+                Some(x) => x,
+                None => {
+                    if token.is_empty() {
+                        return Err(AppError::parse("no playlist rows in reply"));
+                    }
+                    return Ok(partial(playlist_id, &entries));
+                }
+            };
+            let mut ids = match entry_ids(&items) {
+                Ok(v) => v,
+                Err(e) => {
+                    if token.is_empty() {
+                        return Err(e);
+                    }
+                    return Ok(partial(playlist_id, &entries));
+                }
+            };
+            entries.append(&mut ids);
+            let nxt = match next_page_token(&conts, &items) {
+                Some(t) => t,
+                None => {
+                    if !conts.is_empty()
+                        || items
+                            .iter()
+                            .any(|i| i.get("continuationItemRenderer").is_some())
+                    {
+                        if token.is_empty() {
+                            return Err(AppError::parse("unrecognised continuation shape"));
+                        }
+                        return Ok(partial(playlist_id, &entries));
+                    }
+                    return Ok(PlaylistRead {
+                        playlist_id: playlist_id.to_string(),
+                        title: String::new(),
+                        entries,
+                        complete: true,
+                    });
+                }
+            };
+            if seen_tokens.contains(&nxt) {
+                if token.is_empty() {
+                    return Err(AppError::parse("continuation token repeated"));
+                }
+                return Ok(partial(playlist_id, &entries));
+            }
+            seen_tokens.push(nxt.clone());
+            token = nxt;
+        }
+        Ok(partial(playlist_id, &entries))
+    }
+
+    async fn set_cover(&self, playlist_id: &str, cover_url: &str) -> Result<()> {
+        if cover_url.trim().is_empty() {
+            return Err(AppError::user("no cover"));
+        }
+        let (img, ctype) = self.fetch_image(cover_url).await?;
+        let mut hs = self.headers()?;
+        put_header(&mut hs, "content-type", "text/plain; charset=utf-8")?;
+        put_header(&mut hs, "x-goog-upload-command", "start")?;
+        put_header(
+            &mut hs,
+            "x-goog-upload-header-content-length",
+            &img.len().to_string(),
+        )?;
+        put_header(&mut hs, "x-goog-upload-protocol", "resumable")?;
+        put_header(&mut hs, "x-goog-authuser", "0")?;
+        let up_url = self.cover_start(hs).await?;
+        let mut uh = self.headers()?;
+        put_header(&mut uh, "content-type", ctype)?;
+        put_header(&mut uh, "x-goog-upload-command", "upload, finalize")?;
+        put_header(&mut uh, "x-goog-upload-offset", "0")?;
+        let (status, text) = self
+            .send_body(
+                &up_url,
+                uh,
+                Body::from(img),
+                Duration::from_secs(TIMEOUT_SECS),
+            )
+            .await?;
+        if !status.is_success() {
+            return Err(AppError::transient("cover upload was refused"));
+        }
+        let blob = serde_json::from_str::<Value>(&text)
+            .ok()
+            .and_then(|v| {
+                v.get("encryptedBlobId")
+                    .or_else(|| v.get("playlistScottyEncryptedBlobId"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| AppError::parse("cover upload carried no blob id"))?;
+        let body = json!({
+            "context": {"client": client()},
+            "playlistId": playlist_id,
+            "actions": [{
+                "action": "ACTION_SET_CUSTOM_THUMBNAIL",
+                "addedCustomThumbnail": {
+                    "imageKey": {
+                        "type": "PLAYLIST_IMAGE_TYPE_CUSTOM_THUMBNAIL",
+                        "name": "studio_square_thumbnail",
+                    },
+                    "playlistScottyEncryptedBlobId": blob,
+                },
+            }],
+        });
+        let mut eh = self.headers()?;
+        put_header(&mut eh, "x-goog-authuser", "0")?;
+        let (status, text) = self
+            .post(
+                &endpoint("browse/edit_playlist"),
+                eh,
+                &body,
+                Duration::from_secs(TIMEOUT_SECS),
+            )
+            .await?;
+        if !status.is_success() || text.contains("\"error\"") {
+            return Err(AppError::write("cover attach was refused"));
+        }
+        if let Some(st) = serde_json::from_str::<Value>(&text)
+            .ok()
+            .and_then(|v| v.get("status").and_then(Value::as_str).map(str::to_string))
+        {
+            if !st.contains("SUCCEEDED") {
+                return Err(AppError::write("cover attach was refused"));
+            }
+        }
+        Ok(())
+    }
+
+    async fn check_cookie(&self, cookie: &str) -> Result<()> {
+        let c = normalize_cookie(cookie);
+        if c.is_empty() {
+            return Err(AppError::auth(
+                "cookie missing — upload your music.youtube.com cookie file",
+            ));
+        }
+        if find_sapisid(&c).is_none() {
+            return Err(AppError::auth(
+                "no SAPISID in file — re-export the full Cookie from music.youtube.com",
+            ));
+        }
+        let body = json!({
+            "context": {"client": client()},
+            "browseId": "FEmusic_library_landing",
+        });
+        let (status, text) = match self
+            .post(
+                &endpoint("browse"),
+                Self::headers_for(&c)?,
+                &body,
+                Duration::from_secs(PROBE_TIMEOUT_SECS),
+            )
+            .await
+        {
+            Ok(x) => x,
+            Err(e) if e.kind == ErrKind::Transient || e.kind == ErrKind::Throttle => {
+                return Err(AppError::transient(
+                    "could not reach music.youtube.com — the cookie is not the problem",
+                ));
+            }
+            Err(e) => return Err(e),
+        };
+        let code = status.as_u16();
+        if code == 401 || code == 403 {
+            return Err(AppError::auth(format!(
+                "cookie refused (HTTP {}) — export a fresh cookie file from music.youtube.com and re-upload",
+                code
+            )));
+        }
+        if code == 429 {
+            return Err(AppError::throttle(
+                "music.youtube.com rate-limited the cookie probe — retry shortly",
+            ));
+        }
+        if code >= 500 {
+            return Err(AppError::transient(
+                "music.youtube.com is unavailable — the cookie is not the problem",
+            ));
+        }
+        if !status.is_success() {
+            return Err(AppError::auth(format!(
+                "cookie rejected (HTTP {}) — export a fresh cookie file from music.youtube.com and re-upload",
+                code
+            )));
+        }
+        if text.contains("\"logged_in\",\"value\":\"1\"") {
+            Ok(())
+        } else {
+            Err(AppError::auth(
+                "cookie expired — export a fresh cookie file from music.youtube.com and re-upload",
+            ))
+        }
+    }
+}
+
+fn endpoint(path: &str) -> String {
+    format!(
+        "{}/youtubei/v1/{}?key={}&prettyPrint=false",
+        YT_ORIGIN, path, YT_KEY
+    )
+}
+
+fn client() -> Value {
+    json!({
+        "clientName": CLIENT_NAME,
+        "clientVersion": CLIENT_VERSION,
+        "hl": HL,
+        "gl": GL,
+    })
+}
+
+fn put_header(h: &mut HeaderMap, name: &'static str, value: &str) -> Result<()> {
+    let v = HeaderValue::from_str(value)
+        .map_err(|_| AppError::auth("a request header value was not sendable"))?;
+    h.insert(name, v);
+    Ok(())
+}
+
+fn transport_error(e: &reqwest::Error) -> AppError {
+    let t = e.to_string().to_lowercase();
+    if e.is_timeout() || t.contains("timed out") || t.contains("timeout") {
+        AppError::transient("timed out talking to YouTube Music")
+    } else if e.is_connect()
+        || t.contains("connection")
+        || t.contains("dns")
+        || t.contains("unreachable")
+        || t.contains("reset by peer")
+    {
+        AppError::transient("connection to YouTube Music failed")
+    } else if let Some(s) = e.status() {
+        status_error(s.as_u16(), false)
+    } else {
+        AppError::transient("network error talking to YouTube Music")
+    }
+}
+
+fn status_error(status: u16, write: bool) -> AppError {
+    match status {
+        401 | 403 => AppError::auth(format!(
+            "YouTube Music answered HTTP {} — cookie expired or wrong site; re-export a fresh full Cookie from music.youtube.com",
+            status
+        )),
+        429 => AppError::throttle("rate-limited by YouTube Music — retry with fewer workers"),
+        s if s >= 500 => AppError::transient(format!("YouTube Music answered HTTP {}", s)),
+        400 | 404 if write => AppError::write(format!(
+            "YouTube Music answered the write with HTTP {} — the call was refused as sent; keep the record and the playlist as they are",
+            status
+        )),
+        400 | 404 => AppError::parse(format!(
+            "YouTube Music answered HTTP {} for the read — upstream shape may have changed",
+            status
+        )),
+        _ => AppError::unknown(format!("YouTube Music answered HTTP {}", status)),
+    }
+}
+
+fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    let p = prefix.as_bytes();
+    let b = s.as_bytes();
+    if b.len() >= p.len() && b[..p.len()].eq_ignore_ascii_case(p) {
+        Some(&s[p.len()..])
+    } else {
+        None
+    }
+}
+
+fn push_pair(pairs: &mut Vec<(String, String)>, key: &str, value: &str) {
+    if let Some(slot) = pairs.iter_mut().find(|(k, _)| k == key) {
+        slot.1 = value.to_string();
+    } else {
+        pairs.push((key.to_string(), value.to_string()));
+    }
+}
+
+fn normalize_cookie(raw: &str) -> String {
+    let s = raw.trim().trim_matches('"').trim_matches('\'');
+    let s = strip_prefix_ci(s, "cookie:").map(str::trim).unwrap_or(s);
+    if !s.contains("# Netscape") && !s.contains('\t') && !s.contains('\n') {
+        return s.to_string();
+    }
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for line in s.lines() {
+        let mut line = line.trim();
+        if line.starts_with("#HttpOnly_") {
+            line = line[10..].trim();
+        }
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(rest) = strip_prefix_ci(line, "cookie:") {
+            line = rest.trim();
+        }
+        if line.contains('\t') {
+            let parts: Vec<&str> = line.split('\t').collect();
+            if parts.len() >= 7 {
+                let key = parts[5].trim();
+                let value = parts[6].trim();
+                if !key.is_empty() && !value.is_empty() && value != "__Host-" {
+                    push_pair(&mut pairs, key, value);
+                }
+            }
+            continue;
+        }
+        if line.contains('=') && !line.contains("://") {
+            for p in line.split(';') {
+                let p = p.trim();
+                if p.starts_with('#') {
+                    continue;
+                }
+                if let Some((k, v)) = p.split_once('=') {
+                    push_pair(&mut pairs, k.trim(), v.trim());
+                }
+            }
+        }
+    }
+    pairs
+        .into_iter()
+        .map(|(k, v)| format!("{}={}", k, v))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn find_sapisid(cookie: &str) -> Option<String> {
+    for pair in cookie.split(';') {
+        let pair = pair.trim();
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == "__Secure-3PAPISID" || k == "SAPISID" || k.ends_with("SAPISID") {
+                let sid = v.trim();
+                if !sid.is_empty() {
+                    return Some(sid.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        s.push_str(&format!("{:02x}", b));
+    }
+    s
+}
+
+fn sapisid_hash_at(cookie: &str, origin: &str, ts: u64) -> Result<String> {
+    // SAPISIDHASH goes stale in minutes: it is re-derived from the live cookie on every call.
+    let sid = find_sapisid(cookie).ok_or_else(|| {
+        AppError::auth(
+            "yt cookie missing SAPISID (paste full Cookie from music.youtube.com DevTools)",
+        )
+    })?;
+    let mut h = Sha1::new();
+    h.update(format!("{} {} {}", ts, sid, origin).as_bytes());
+    Ok(format!("SAPISIDHASH {}_{}", ts, hex(&h.finalize())))
+}
+
+fn sapisid_hash(cookie: &str) -> Result<String> {
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    sapisid_hash_at(cookie, YT_ORIGIN, ts)
+}
+
+fn search_key(query: &str) -> String {
+    format!("yt:search:{}", query.trim())
+}
+
+async fn batch_with<F, Fut>(
+    queries: Vec<String>,
+    workers: usize,
+    chunk: usize,
+    f: F,
+) -> Vec<Result<Vec<Candidate>>>
+where
+    F: Fn(String) -> Fut + Clone + Send + Sync + 'static,
+    Fut: Future<Output = Result<Vec<Candidate>>> + Send + 'static,
+{
+    let workers = workers.clamp(1, WORKERS_MAX);
+    let chunk = chunk.max(1);
+    let mut out = Vec::with_capacity(queries.len());
+    for part in queries.chunks(chunk) {
+        let sem = Arc::new(tokio::sync::Semaphore::new(workers));
+        let mut handles = Vec::with_capacity(part.len());
+        for (i, q) in part.iter().enumerate() {
+            let f = f.clone();
+            let sem = Arc::clone(&sem);
+            let q = q.clone();
+            handles.push(tokio::spawn(async move {
+                match sem.acquire().await {
+                    Ok(_permit) => (i, f(q).await),
+                    Err(_) => (i, Err(AppError::transient("search worker unavailable"))),
+                }
+            }));
+        }
+        let mut slots: Vec<Option<Result<Vec<Candidate>>>> =
+            (0..part.len()).map(|_| None).collect();
+        for h in handles {
+            if let Ok((i, r)) = h.await {
+                slots[i] = Some(r);
+            }
+        }
+        for (i, slot) in slots.into_iter().enumerate() {
+            out.push(slot.unwrap_or_else(|| {
+                Err(AppError::transient(format!(
+                    "search task {} did not report a result",
+                    i
+                )))
+            }));
+        }
+    }
+    out
+}
+
+fn reply_status(text: &str) -> String {
+    match serde_json::from_str::<Value>(text) {
+        Ok(v) => v
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        Err(_) => text.chars().take(120).collect(),
+    }
+}
+
+fn is_duplicate_reply(body: &str, status: &str) -> bool {
+    status.to_uppercase().contains("FAILED") && body.to_lowercase().contains(DUPLICATE_TOAST)
+}
+
+fn vl_id(plid: &str) -> String {
+    let p = plid.trim();
+    if p.is_empty() {
+        String::new()
+    } else if p.starts_with("VL") {
+        p.to_string()
+    } else {
+        format!("VL{}", p)
+    }
+}
+
+fn partial(playlist_id: &str, entries: &[String]) -> PlaylistRead {
+    PlaylistRead {
+        playlist_id: playlist_id.to_string(),
+        title: String::new(),
+        entries: entries.to_vec(),
+        complete: false,
+    }
+}
+
+fn find_by_key<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
+    match v {
+        Value::Object(m) => {
+            if m.contains_key(key) {
+                return Some(v);
+            }
+            for val in m.values() {
+                if let Some(x) = find_by_key(val, key) {
+                    return Some(x);
+                }
+            }
+            None
+        }
+        Value::Array(a) => {
+            for val in a {
+                if let Some(x) = find_by_key(val, key) {
+                    return Some(x);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn playlist_page<'a>(j: &'a Value) -> Option<(Vec<&'a Value>, Vec<&'a Value>)> {
+    if let Some(shelf) = find_by_key(j, "musicPlaylistShelfRenderer")
+        .or_else(|| find_by_key(j, "musicPlaylistShelfContinuation"))
+    {
+        let node = shelf
+            .get("musicPlaylistShelfRenderer")
+            .or_else(|| shelf.get("musicPlaylistShelfContinuation"))?;
+        let items = node
+            .get("contents")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().collect())
+            .unwrap_or_default();
+        let conts = node
+            .get("continuations")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().collect())
+            .unwrap_or_default();
+        return Some((items, conts));
+    }
+    let act = find_by_key(j, "appendContinuationItemsAction")?;
+    let items = act
+        .get("appendContinuationItemsAction")
+        .and_then(|a| a.get("continuationItems"))
+        .and_then(Value::as_array)
+        .map(|a| a.iter().collect())
+        .unwrap_or_default();
+    Some((items, Vec::new()))
+}
+
+fn continuation_command_token(v: &Value) -> Option<String> {
+    match v {
+        Value::Object(m) => {
+            if let Some(cmd) = m.get("continuationCommand") {
+                if let Some(t) = cmd.get("token").and_then(Value::as_str) {
+                    if !t.is_empty() {
+                        return Some(t.to_string());
+                    }
+                }
+            }
+            for val in m.values() {
+                if let Some(t) = continuation_command_token(val) {
+                    return Some(t);
+                }
+            }
+            None
+        }
+        Value::Array(a) => {
+            for val in a {
+                if let Some(t) = continuation_command_token(val) {
+                    return Some(t);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn next_page_token(conts: &[&Value], items: &[&Value]) -> Option<String> {
+    for c in conts {
+        if let Some(t) = c
+            .get("nextContinuationData")
+            .and_then(|d| d.get("continuation"))
+            .and_then(Value::as_str)
+        {
+            if !t.is_empty() {
+                return Some(t.to_string());
+            }
+        }
+    }
+    for item in items {
+        if let Some(r) = item.get("continuationItemRenderer") {
+            if let Some(t) = continuation_command_token(r) {
+                return Some(t);
+            }
+        }
+    }
+    for item in items {
+        if let Some(t) = continuation_command_token(item) {
+            return Some(t);
+        }
+    }
+    None
+}
+
+fn entry_ids(items: &[&Value]) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    for item in items {
+        if !item.is_object() {
+            return Err(AppError::parse("item that is not an object"));
+        }
+        if item.get("continuationItemRenderer").is_some() {
+            continue;
+        }
+        let mrl = match item.get("musicResponsiveListItemRenderer") {
+            Some(m) if m.is_object() => m,
+            _ => return Err(AppError::parse("unrecognised row renderer")),
+        };
+        let v =
+            mrl_video_id(mrl).ok_or_else(|| AppError::parse("row without a parsable videoId"))?;
+        out.push(v);
+    }
+    Ok(out)
+}
+
+fn is_id_byte(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || c == b'_' || c == b'-'
+}
+
+fn find_video_id_in_json(s: &str) -> Option<String> {
+    const KEY: &str = "\"videoId\"";
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i + KEY.len() <= b.len() {
+        if &b[i..i + KEY.len()] == KEY.as_bytes() {
+            let mut j = i + KEY.len();
+            while j < b.len() && b[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < b.len() && b[j] == b':' {
+                j += 1;
+                while j < b.len() && b[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < b.len() && b[j] == b'"' {
+                    j += 1;
+                    let start = j;
+                    while j < b.len() && j - start < 11 && is_id_byte(b[j]) {
+                        j += 1;
+                    }
+                    if j - start == 11 && j < b.len() && b[j] == b'"' {
+                        return Some(s[start..j].to_string());
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn mrl_video_id(mrl: &Value) -> Option<String> {
+    if let Some(v) = mrl
+        .get("playlistItemData")
+        .and_then(|d| d.get("videoId"))
+        .and_then(Value::as_str)
+    {
+        if !v.is_empty() {
+            return Some(v.to_string());
+        }
+    }
+    let nested = mrl
+        .get("overlay")
+        .and_then(|o| o.get("musicItemThumbnailOverlayRenderer"))
+        .and_then(|o| o.get("content"))
+        .and_then(|o| o.get("musicPlayButtonRenderer"))
+        .and_then(|o| o.get("playNavigationEndpoint"))
+        .and_then(|o| o.get("watchEndpoint"))
+        .and_then(|o| o.get("videoId"))
+        .and_then(Value::as_str);
+    if let Some(v) = nested {
+        if !v.is_empty() {
+            return Some(v.to_string());
+        }
+    }
+    let nav = mrl
+        .get("navigationEndpoint")
+        .and_then(|n| n.get("watchEndpoint"))
+        .and_then(|w| w.get("videoId"))
+        .and_then(Value::as_str);
+    if let Some(v) = nav {
+        if !v.is_empty() {
+            return Some(v.to_string());
+        }
+    }
+    find_video_id_in_json(&mrl.to_string())
+}
+
+fn flex_text(mrl: &Value, idx: usize) -> String {
+    mrl.get("flexColumns")
+        .and_then(Value::as_array)
+        .and_then(|a| a.get(idx))
+        .and_then(|fc| fc.get("musicResponsiveListItemFlexColumnRenderer"))
+        .and_then(|fc| fc.get("text"))
+        .and_then(|t| t.get("runs"))
+        .and_then(Value::as_array)
+        .map(|runs| {
+            runs.iter()
+                .filter_map(|r| r.get("text").and_then(Value::as_str))
+                .collect::<String>()
+        })
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
+fn fixed_text(mrl: &Value) -> String {
+    mrl.get("fixedColumns")
+        .and_then(Value::as_array)
+        .map(|cols| {
+            cols.iter()
+                .filter_map(|fc| {
+                    fc.get("musicResponsiveListItemFixedColumnRenderer")
+                        .and_then(|c| c.get("text"))
+                        .and_then(|t| t.get("runs"))
+                        .and_then(Value::as_array)
+                        .map(|runs| {
+                            runs.iter()
+                                .filter_map(|r| r.get("text").and_then(Value::as_str))
+                                .collect::<String>()
+                        })
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
+fn find_duration(s: &str) -> Option<u32> {
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if !b[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        if i > 0 && (b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_') {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < b.len() && (b[i].is_ascii_digit() || b[i] == b':') {
+            i += 1;
+        }
+        let parts: Vec<&str> = s[start..i].split(':').collect();
+        let nums: Vec<u32> = parts
+            .iter()
+            .map(|p| p.parse::<u32>().ok())
+            .collect::<Option<Vec<_>>>()?;
+        let secs = match nums.as_slice() {
+            [m, sec] if parts[0].len() <= 2 && parts[1].len() == 2 => m * 60 + sec,
+            [h, m, sec] if parts[1].len() <= 2 && parts[2].len() == 2 => h * 3600 + m * 60 + sec,
+            _ => {
+                continue;
+            }
+        };
+        return Some(secs);
+    }
+    None
+}
+
+fn card_candidate(sec: &Value) -> Option<Candidate> {
+    let card = sec.get("musicCardShelfRenderer")?;
+    let runs = card
+        .get("title")
+        .and_then(|t| t.get("runs"))
+        .and_then(Value::as_array)?;
+    let first = runs.first()?;
+    let title = first.get("text")?.as_str()?.trim().to_string();
+    if title.is_empty() {
+        return None;
+    }
+    let pid = first
+        .get("navigationEndpoint")
+        .and_then(|n| n.get("watchEndpoint"))
+        .and_then(|w| w.get("videoId"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| find_video_id_in_json(&card.to_string()))?;
+    if pid.is_empty() {
+        return None;
+    }
+    let sub: String = card
+        .get("subtitle")
+        .and_then(|s| s.get("runs"))
+        .and_then(Value::as_array)
+        .map(|runs| {
+            runs.iter()
+                .filter_map(|r| r.get("text").and_then(Value::as_str))
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(Candidate {
+        video_id: pid,
+        title,
+        artist: sub.trim().to_string(),
+        album: String::new(),
+        duration_s: find_duration(&sub),
+    })
+}
+
+fn candidates_from_search_json(j: &Value) -> Vec<Candidate> {
+    let sections = match j
+        .get("contents")
+        .and_then(|c| c.get("tabbedSearchResultsRenderer"))
+        .and_then(|t| t.get("tabs"))
+        .and_then(Value::as_array)
+        .and_then(|a| a.first())
+        .and_then(|t| t.get("tabRenderer"))
+        .and_then(|t| t.get("content"))
+        .and_then(|c| c.get("sectionListRenderer"))
+        .and_then(|s| s.get("contents"))
+        .and_then(Value::as_array)
+    {
+        Some(s) => s,
+        None => return Vec::new(),
+    };
+    let mut out = Vec::new();
+    for sec in sections {
+        if let Some(c) = card_candidate(sec) {
+            out.push(c);
+        }
+        let items = sec
+            .get("musicShelfRenderer")
+            .and_then(|s| s.get("contents"))
+            .and_then(Value::as_array)
+            .or_else(|| {
+                sec.get("itemSectionRenderer")
+                    .and_then(|s| s.get("contents"))
+                    .and_then(Value::as_array)
+            });
+        if let Some(items) = items {
+            for item in items {
+                if let Some(mrl) = item.get("musicResponsiveListItemRenderer") {
+                    if let Some(vid) = mrl_video_id(mrl) {
+                        let title = flex_text(mrl, 0);
+                        let sub = flex_text(mrl, 1);
+                        let mut extra = String::new();
+                        if let Some(cols) = mrl.get("flexColumns").and_then(Value::as_array) {
+                            for i in 2..cols.len() {
+                                if !extra.is_empty() {
+                                    extra.push(' ');
+                                }
+                                extra.push_str(&flex_text(mrl, i));
+                            }
+                        }
+                        let hay = format!("{} {} {}", fixed_text(mrl), sub, extra);
+                        out.push(Candidate {
+                            video_id: vid,
+                            title,
+                            artist: sub,
+                            album: String::new(),
+                            duration_s: find_duration(&hay),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_headers_are_anonymous() {
+        let h = Client::search_headers().unwrap();
+        assert!(h.get("cookie").is_none());
+        assert!(h.get("authorization").is_none());
+        assert!(h.get("origin").is_some());
+        assert!(h.get("referer").is_some());
+    }
+
+    #[test]
+    fn sapisid_hash_vector() {
+        let got = sapisid_hash_at("SAPISID=ABC123", YT_ORIGIN, 1_700_000_000).unwrap();
+        assert_eq!(
+            got,
+            "SAPISIDHASH 1700000000_140ae8acb03af0c5759adfcca786de9ab339fa31"
+        );
+    }
+
+    #[test]
+    fn sapisid_hash_reads_secure_cookie() {
+        let c = "SID=x; __Secure-3PAPISID=SECURE; SAPISID=PLAIN";
+        assert_eq!(find_sapisid(c).as_deref(), Some("SECURE"));
+        assert_eq!(
+            sapisid_hash_at(c, "https://example.test", 1).unwrap(),
+            format!(
+                "SAPISIDHASH 1_{}",
+                hex(&Sha1::digest(b"1 SECURE https://example.test"))
+            )
+        );
+    }
+
+    #[test]
+    fn duplicate_reply_detection() {
+        let failed = "{\"status\":\"STATUS_FAILED\",\"toast\":\"Song already in the playlist\"}";
+        assert!(is_duplicate_reply(failed, "STATUS_FAILED"));
+        assert!(!is_duplicate_reply(failed, "STATUS_SUCCEEDED"));
+        assert!(!is_duplicate_reply(
+            "{\"status\":\"STATUS_FAILED\",\"toast\":\"quota exceeded\"}",
+            "STATUS_FAILED"
+        ));
+    }
+
+    #[test]
+    fn continuation_from_first_page_fixture() {
+        let j: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/playlist_page.json")).unwrap();
+        let (items, conts) = playlist_page(&j).expect("shelf");
+        assert_eq!(
+            entry_ids(&items).unwrap(),
+            vec!["aaaaaaaaaaa", "bbbbbbbbbbb"]
+        );
+        assert_eq!(
+            next_page_token(&conts, &items).as_deref(),
+            Some("PAGE2TOKEN")
+        );
+    }
+
+    #[test]
+    fn continuation_from_continuation_fixture() {
+        let j: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/continuation_page.json")).unwrap();
+        let (items, conts) = playlist_page(&j).expect("append action");
+        assert!(conts.is_empty());
+        assert_eq!(entry_ids(&items).unwrap(), vec!["ccccccccccc"]);
+        assert_eq!(
+            next_page_token(&conts, &items).as_deref(),
+            Some("PAGE3TOKEN")
+        );
+    }
+
+    #[test]
+    fn normalize_netscape_rows() {
+        let c = normalize_cookie(include_str!("../tests/fixtures/cookie_netscape.txt"));
+        assert_eq!(
+            c,
+            "SAPISID=final_sid; __Secure-3PAPISID=new_sid; SID=session_value"
+        );
+        assert_eq!(find_sapisid(&c).as_deref(), Some("final_sid"));
+    }
+
+    #[test]
+    fn normalize_plain_cookie_passthrough() {
+        assert_eq!(
+            normalize_cookie("  \"SAPISID=abc; SID=x\"  "),
+            "SAPISID=abc; SID=x"
+        );
+        assert_eq!(normalize_cookie("Cookie: SAPISID=abc"), "SAPISID=abc");
+    }
+
+    #[tokio::test]
+    async fn batch_preserves_order_and_shapes_failures() {
+        let queries: Vec<String> = (0..30).map(|i| format!("q{}", i)).collect();
+        let res = batch_with(queries.clone(), 3, 25, |q: String| async move {
+            let n: usize = q[1..].parse().unwrap_or(0);
+            if n % 7 == 0 {
+                Err(AppError::throttle("rate limited"))
+            } else {
+                Ok(vec![Candidate {
+                    video_id: format!("v{}", n),
+                    ..Default::default()
+                }])
+            }
+        })
+        .await;
+        assert_eq!(res.len(), queries.len());
+        for (i, r) in res.iter().enumerate() {
+            if i % 7 == 0 {
+                assert_eq!(r.as_ref().err().map(|e| e.kind), Some(ErrKind::Throttle));
+            } else {
+                assert_eq!(
+                    r.as_ref()
+                        .ok()
+                        .and_then(|c| c.first())
+                        .map(|c| c.video_id.as_str()),
+                    Some(format!("v{}", i).as_str())
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn batch_caps_workers() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let peak_guard = Arc::clone(&peak);
+        let queries: Vec<String> = (0..40).map(|i| i.to_string()).collect();
+        let res = batch_with(queries, 3, 25, move |q: String| {
+            let active = Arc::clone(&active);
+            let peak = Arc::clone(&peak_guard);
+            async move {
+                let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                peak.fetch_max(now, Ordering::SeqCst);
+                tokio::task::yield_now().await;
+                active.fetch_sub(1, Ordering::SeqCst);
+                Ok(vec![Candidate {
+                    video_id: q,
+                    ..Default::default()
+                }])
+            }
+        })
+        .await;
+        assert!(res.iter().all(|r| r.is_ok()));
+        assert!(peak.load(Ordering::SeqCst) <= 3);
+    }
+}

@@ -10,89 +10,79 @@
 </p>
 
 <p align="center">
-  <img src="assets/app.png" width="460" alt="The sp2yt window showing a Spotify playlist matched to YouTube Music with a per-track ledger" />
+  <img src="assets/app.png" width="460" alt="The sp2yt window: a queued Spotify playlist on the left, its track manifest on the right, Transfer in the footer" />
 </p>
 
 ## Why
 
-sp2yt moves a public Spotify playlist into YouTube Music with no API key and no sign-in. It ships as one portable executable built from standard-library Python. Each track gets a ledger row with its outcome and reason, and the landed count is read back from YouTube Music rather than assumed. The YouTube Music cookie is held DPAPI-encrypted and is never logged. Running the same playlist again resumes instead of adding everything twice.
+sp2yt moves a public Spotify playlist into YouTube Music with no API key and no sign-in. It is one portable executable written in Rust with a native window: no WebView, no local server, no console. A cold window appears in under 200 ms and the whole app is about 5 MB.
+
+Spotify playlists are read anonymously, and so is the YouTube Music search that matches each track. The cookie is needed only to write: creating the playlist, adding tracks, reading the count back and setting the cover. It is held DPAPI-encrypted and never logged. Every track gets a row with its outcome and reason, the landed count is read back from YouTube Music rather than assumed, and running the same playlist again resumes instead of adding everything twice.
 
 ## Install
 
-Download `sp2yt.exe` from the [latest release](https://github.com/nathwn12/spotify-playlist-to-youtube/releases/latest) and run it. One portable executable: no installer, no Python and no console window.
+Download `sp2yt.exe` from the [latest release](https://github.com/nathwn12/spotify-playlist-to-youtube/releases/latest) and run it. No installer, no runtime to fetch.
 
-To run the source instead, use `scripts\sp2yt-start.cmd` or `python3 backend.py`, then open [http://127.0.0.1:8787](http://127.0.0.1:8787). Python 3.12+ with the standard library only.
-
-Pin an exact version:
+To build it yourself:
 
 ```bat
 git clone https://github.com/nathwn12/spotify-playlist-to-youtube
 cd spotify-playlist-to-youtube
-git checkout <release-tag>
-```text
+cargo build --release --manifest-path native/Cargo.toml
+```
 
-The `v`-prefixed tags mark source versions. The published release is attached to a separate `sp2yt` tag, so use that tag for the released exe and a `v`-prefixed tag to pin source. The single version cell is `APP_VERSION` in `backend.py` — the same value served by `GET /health`; released versions are the dated headings in [CHANGELOG.md](CHANGELOG.md).
+The exe lands in `native\target\release\sp2yt.exe`. To build, check and install in one step, run `scripts\native-build.ps1`: it runs the tests, builds, refuses a build whose exe has no icon or a version that disagrees with `native/Cargo.toml`, probes the startup time, and copies a hash-checked exe to your Desktop.
+
+The version cell is `native/Cargo.toml`; released versions are the dated headings in [CHANGELOG.md](CHANGELOG.md).
 
 ## Use it
 
-Two steps: the first runs once, the second runs every transfer.
+1. Paste a public Spotify link, or a `spotify:` URI, into the field and press Add (or Enter). The card shows the playlist with its cover and track count, and the right panel lists its tracks.
+2. Connect YouTube Music once. The gear opens the connect sheet, which offers a `music.youtube.com_cookies.txt` it finds on your Desktop or in Downloads, takes a file you choose, or takes pasted cookie text. The cookie is checked before it is saved, survives a restart, and a stale export is refused with the one action that fixes it.
+3. Press Transfer. Rows move as each track is matched and added, and the footer counts done against queued.
 
-1. Connect YouTube Music. The card finds `music.youtube.com_cookies.txt` on your Desktop or in Downloads and offers it; choose the file, or paste its header instead. If it finds nothing, choose the file by hand. Once connected, `Replace` and `Remove` sit on the card; `Remove` clears the saved cookie until you choose a file again. ([First-run screen](assets/app-setup.png))
-2. Paste a public Spotify link, choose the privacy (Private is the default), then press Start transfer (or `Ctrl+Enter`). The counter moves against Spotify's declared track count, and the new playlist appears as a chip in the top bar, linked to its `music.youtube.com/playlist?list=` page.
+Queue as many playlists as you like; they transfer one after another. Cancel stops at the next safe boundary and the card becomes resumable, and a run interrupted by closing the app comes back as interrupted rather than done — resume re-attaches to the playlist it already created instead of adding everything twice.
 
-`More options` holds two controls: a watch folder, and a paste-ready list of the tracks that were not added. Repeats stay separate: an add asks YouTube Music to keep a second copy, and two source rows are never merged into one.
-
-Keys:
-
-- `Ctrl+K` — command palette.
-- `Ctrl+Enter` — start a transfer, or re-attach to a detached one.
-- `Esc` — detach; the transfer keeps running on the server, and reloading the page re-attaches.
-- `Alt+1…6` — outcome filter.
-- `/` — focus the link field.
-- `j` / `k` — scroll the ledger.
-- `Ctrl+Shift+N` — new transfer.
+The connect sheet also holds the advanced controls: privacy (Private, Unlisted or Public), a watch folder for cookie exports, the row filters, the audit tail, and Reset.
 
 ## Configure it
 
 | Setting | Where | Default | Notes |
 | --- | --- | --- | --- |
-| Privacy | Side rail | Private (`PRIVATE`/`UNLISTED`/`PUBLIC`) | Persisted server-side as `sp2yt/settings.json` in the app's per-user data folder |
-| YouTube Music cookie | Connect card | Unset | Auto-detected from Desktop or Downloads, or chosen by hand; DPAPI-encrypted so it survives a restart; `Remove` clears it |
-| Watch folder | `More options` | Desktop and Downloads | One extra folder; regenerated exports re-latch by content |
-| Port | Fixed | `8787` | Bound to 127.0.0.1 only |
-
-The cookie is never logged; audit lines record lengths and flags only.
+| YouTube Music cookie | Connect sheet | Unset | Detected on Desktop or Downloads, or chosen by hand, or pasted; DPAPI-encrypted; Replace and Remove sit on the sheet |
+| Privacy | Connect sheet | Private | Private, Unlisted or Public, applied to the playlist it creates |
+| Watch folder | Connect sheet | Desktop and Downloads | One extra folder searched for a cookie export |
+| Filters | Connect sheet | All rows | Narrows the manifest to one outcome |
 
 ## Requirements
 
-- Windows 10 or 11, x64, and the Microsoft Edge WebView2 runtime, which ships with Edge.
+- Windows 10 or 11, x64. Nothing else to install: the window, the styling and the HTTP client are all in the exe.
 - Public Spotify playlists only; no Spotify login. YouTube Music caps a playlist at 5,000 tracks.
-- The YouTube Music cookie expires; the connect card checks it and asks for a fresh export.
-- Python 3.12+ for the source route, standard library only.
-- The exe is not code-signed, so the first launch trips SmartScreen. Choose More info, then Run anyway.
+- The YouTube Music cookie expires. The sheet checks the one it has and asks for a fresh export, naming the file it used.
+- The exe is not code-signed, so the first launch trips SmartScreen: choose More info, then Run anyway.
 
 ## Development
 
 ```bat
-scripts\acceptance.cmd
-python3 -m ruff check .
-```text
+cargo test --release --manifest-path native/Cargo.toml
+scripts\native-build.ps1
+```
 
-The gate is exactly `scripts\acceptance.cmd` — the same command CI runs. It replays the recorded fixtures and every offline check through a scratch app-data root, then prints `acceptance: all gates green`. The build lane runs the same gate before it compiles the portable exe. `python -m ruff check .` is an optional local lint configured in `pyproject.toml`; it is not the gate and CI does not run it.
+The Rust tests are the gate: store and vault, the Spotify reader, the YouTube Music client, the matcher and its decision contract, the transfer engine, and the UI state machine, all offline. A live parity test compares the app's matching against a recorded baseline and is opt-in, because it reaches the network. CI runs the same tests in `.github/workflows/native.yml` and does not try to open a window, because a hosted runner has no desktop.
+
+The Python and WebView implementation the app replaced is still in the tree as `backend.py`, `index.html` and `tests\`, with its own gate in `scripts\acceptance.cmd`. It is kept for reference and for the protocol record in [docs/PROTOCOL.md](docs/PROTOCOL.md); it is not what ships.
 
 ```text
-sp2yt/
-├── backend.py, app.py, watchdog.py
-├── index.html    the page
-├── scripts/      dev, build and gate
-├── tests/        fixtures and checks
-├── docs/         protocol
-└── assets/       images
-```text
+native/         the app: Rust, egui, one exe
+native/src/     store and vault, spotify, youtube, matching, engine, ui
+scripts/        build lane and the legacy gate
+docs/           protocol
+assets/         images
+```
 
 ## Status
 
-**Unverified** - as-is, use at your own risk.
+**Unverified** - as-is, use at your own risk. A transfer needs a valid YouTube Music cookie; the write path is covered by tests against recorded replies, and no live transfer has been run against this build.
 
 ## Links
 

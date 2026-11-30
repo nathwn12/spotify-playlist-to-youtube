@@ -16,3 +16,6 @@ sp2yt-app.exe
 .venv/
 venv/
 .stack/
+native/target/
+native/target-*/
+native/*.log

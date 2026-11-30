@@ -1,15 +1,18 @@
 # sp2yt — agent notes
 
-Usage lives in `README.md`; the transfer contract lives in `docs/PROTOCOL.md`. Neither explains the three things below.
+Usage lives in `README.md`; the transfer contract lives in `docs/PROTOCOL.md`. Neither explains the four things below.
 
 ## Non-discoverable commands
 
-- Build **only** through `scripts\build.cmd`. It backs up the exe, stops running instances, compiles the single portable exe, smoke-tests `/health`, and restores the backup on red. Calling `pyinstaller` directly skips that safety logic.
-- Run the gate through `scripts\acceptance.cmd`. It must print `36/36 fixtures` and finish with `acceptance: all gates green` before anything ships. Its Python gates go through `tests\state_guard.py` with a scratch `APPDATA`; invoking a gate directly lets `backend.py` write into the live app state — keep that wrapper.
+- Build and install **only** through `scripts/native-build.ps1`. It runs the Rust tests, builds, refuses an exe with no icon or a version that disagrees with `native/Cargo.toml`, probes the startup time, and copies a hash-checked exe to the Desktop. A bare `cargo build` proves nothing about the artefact that ships.
+- The Rust gate is `cargo test --release --manifest-path native/Cargo.toml`. It runs offline. The live parity test is opt-in because it reaches Spotify and YouTube Music.
+- The legacy Python route keeps its own gate, `scripts\acceptance.cmd`, and must print `acceptance: all gates green`. Its Python gates go through `tests\state_guard.py` with a scratch `APPDATA`; invoking one directly lets `backend.py` write into the live app state.
 
 ## Landmines / do-not-touch
 
-- The version shown in the UI has no literal in `index.html`: the page reads `GET /health`, which serves `backend.py`'s `APP_VERSION`. Never bake a version into the markup or add a second source of truth.
-- `APP_VERSION` in `backend.py` is the single version cell and matches the newest released `CHANGELOG.md` heading and its `v`-prefixed tag. `pyproject.toml` is lint configuration, not a package manifest, and carries no version.
-- The published release is attached to the `sp2yt` tag; `v`-prefixed tags mark source versions. Do not describe the published release as `v`-tagged.
-- The check is `scripts\acceptance.cmd` (stdlib Python gates plus one Node page check through a scratch app-data root); CI runs it with no pytest and no added dependency.
+- `native/src/model.rs` is the contract every other module compiles against: `YtApi`, `SpotifyApi`, `Store`, `TransferControl`, `Decision`. Change it deliberately and everywhere, or not at all; a worker never edits it.
+- The version has one source: `native/Cargo.toml`. `native/app.rc` repeats it as the exe's `FILEVERSION`, and the build lane throws when the two disagree. Never add a third copy.
+- `native/app.rc` must not include `<windows.h>`: `rc.exe` runs without the SDK include paths, refuses the file with `RC1015`, and the exe ships with no icon and no version while the build stays green. The version block is `1 VERSIONINFO`; a string-named block compiles but leaves `FileVersionInfo` empty.
+- The app is one process with no local server and no WebView. Do not add an HTTP listener, a browser surface or a second window: Spotify reads and the YouTube Music search are anonymous, and the cookie is needed only to write.
+- The Python and WebView implementation is the previous product, kept for the protocol record. Its version cell is `APP_VERSION` in `backend.py` and its published release is attached to the `sp2yt` tag; `v`-prefixed tags mark source versions. Do not describe either route as the other.
+- The published release is attached to the `sp2yt` tag; do not describe it as `v`-tagged.

@@ -1,0 +1,1157 @@
+use std::ops::Range;
+
+use eframe::egui::{Key, Modifiers};
+use serde::{Deserialize, Serialize};
+
+use crate::model::{Counts, ErrKind, Outcome, Row, RunView};
+
+pub const FILTERS: [&str; 6] = [
+    "All",
+    "Added",
+    "Matched",
+    "Skipped",
+    "Duplicate",
+    "Attention",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Filter(pub usize);
+
+impl Filter {
+    pub fn new(index: usize) -> Self {
+        Self(index.min(FILTERS.len() - 1))
+    }
+
+    pub fn label(self) -> &'static str {
+        FILTERS[self.0]
+    }
+
+    pub fn matches(self, outcome: &Outcome) -> bool {
+        match self.0 {
+            1 => *outcome == Outcome::Added,
+            2 => *outcome == Outcome::Matched,
+            3 => *outcome == Outcome::Skipped,
+            4 => *outcome == Outcome::Duplicate,
+            5 => matches!(
+                outcome,
+                Outcome::Refused | Outcome::NotSent | Outcome::Unverified
+            ),
+            _ => true,
+        }
+    }
+
+    pub fn count(self, counts: &Counts, row_count: usize) -> usize {
+        match self.0 {
+            0 => row_count,
+            1 => counts.added,
+            2 => counts.matched,
+            3 => counts.skipped,
+            4 => counts.duplicate,
+            _ => counts.refused + counts.not_sent + counts.unverified,
+        }
+    }
+}
+
+pub fn filter_counts(counts: &Counts, row_count: usize) -> [usize; 6] {
+    let mut out = [0; 6];
+    for (i, slot) in out.iter_mut().enumerate() {
+        *slot = Filter(i).count(counts, row_count);
+    }
+    out
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Proved,
+    Waiting,
+    Failed,
+}
+
+pub fn state_tone(view: &RunView, checking_cookie: bool) -> Tone {
+    if view.error.is_some() {
+        Tone::Failed
+    } else if view.live || checking_cookie || view.summary.is_empty() {
+        Tone::Waiting
+    } else {
+        Tone::Proved
+    }
+}
+
+pub fn state_label(view: &RunView, checking_cookie: bool) -> String {
+    if checking_cookie {
+        return "checking cookie…".to_owned();
+    }
+    if let Some(error) = &view.error {
+        return format!("Stopped, {}", truncate(error, 64));
+    }
+    if view.live {
+        let phase = if view.phase.is_empty() {
+            "running"
+        } else {
+            &view.phase
+        };
+        return format!(
+            "{}, {} of {}",
+            phase,
+            group_digits(view.done),
+            group_digits(view.total)
+        );
+    }
+    if !view.summary.is_empty() {
+        return view.summary.clone();
+    }
+    "idle".to_owned()
+}
+
+pub fn group_digits(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(' ');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+pub fn truncate(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    let keep = max.saturating_sub(1);
+    let end = text
+        .char_indices()
+        .nth(keep)
+        .map(|(i, _)| i)
+        .unwrap_or(text.len());
+    format!("{}…", &text[..end])
+}
+
+pub fn format_progress(done: usize, total: usize) -> String {
+    let pct = if total == 0 {
+        0
+    } else {
+        (done.min(total) * 100 / total).min(100)
+    };
+    format!(
+        "{} of {}, {}%",
+        group_digits(done.min(total)),
+        group_digits(total),
+        pct
+    )
+}
+
+pub fn format_window_title(name: &str, total: usize) -> String {
+    let name = name.trim();
+    if name.is_empty() {
+        "sp2yt".to_owned()
+    } else {
+        format!("sp2yt - {}, {}", name, group_digits(total))
+    }
+}
+
+pub fn cookie_payload(text: &str) -> &str {
+    let trimmed = text.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    match lower.strip_prefix("cookie:") {
+        Some(_) => trimmed["cookie:".len()..].trim(),
+        None => trimmed,
+    }
+}
+
+pub fn is_netscape_file(text: &str) -> bool {
+    text.contains("# Netscape HTTP Cookie File") || text.contains("#HttpOnly_")
+}
+
+pub fn expiry_label(expires_at: i64, now_secs: u64) -> String {
+    if expires_at <= 0 {
+        return "expiry unknown".to_owned();
+    }
+    let remaining = expires_at.saturating_sub(now_secs as i64);
+    if remaining <= 0 {
+        "expired".to_owned()
+    } else {
+        format!("expires in {} d", remaining / 86_400)
+    }
+}
+
+pub fn window_bounds(range: &Range<usize>, len: usize) -> Option<Range<usize>> {
+    let start = range.start.min(len);
+    let end = range.end.min(len);
+    (start < end).then_some(start..end)
+}
+
+pub fn format_failure_row(row: &Row) -> String {
+    let title = if row.track.title.is_empty() {
+        "untitled"
+    } else {
+        &row.track.title
+    };
+    let artist = if row.track.artist.is_empty() {
+        "unknown artist"
+    } else {
+        &row.track.artist
+    };
+    let reason = if row.reason.is_empty() {
+        row.outcome.label()
+    } else {
+        &row.reason
+    };
+    format!("{}. {} — {} — {}", row.index + 1, title, artist, reason)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyAction {
+    ScrollDown,
+    ScrollUp,
+    SelectUp,
+    SelectDown,
+    Delete,
+    Filter(usize),
+    FocusLink,
+    Start,
+    Cancel,
+}
+
+pub fn map_key(key: Key, mods: Modifiers, typing: bool) -> Option<KeyAction> {
+    if mods.ctrl || mods.command || mods.mac_cmd {
+        return (key == Key::Enter && !mods.alt).then_some(KeyAction::Start);
+    }
+    if key == Key::Escape {
+        return Some(KeyAction::Cancel);
+    }
+    if typing {
+        return None;
+    }
+    if mods.alt {
+        return match key {
+            Key::Num1 => Some(KeyAction::Filter(0)),
+            Key::Num2 => Some(KeyAction::Filter(1)),
+            Key::Num3 => Some(KeyAction::Filter(2)),
+            Key::Num4 => Some(KeyAction::Filter(3)),
+            Key::Num5 => Some(KeyAction::Filter(4)),
+            Key::Num6 => Some(KeyAction::Filter(5)),
+            _ => None,
+        };
+    }
+    match key {
+        Key::J => Some(KeyAction::ScrollDown),
+        Key::K => Some(KeyAction::ScrollUp),
+        Key::ArrowDown => Some(KeyAction::SelectDown),
+        Key::ArrowUp => Some(KeyAction::SelectUp),
+        Key::Delete => Some(KeyAction::Delete),
+        Key::Slash => Some(KeyAction::FocusLink),
+        _ => None,
+    }
+}
+
+pub fn parse_spotify_id(input: &str) -> Option<String> {
+    const MARKER: &str = "open.spotify.com/playlist/";
+    let text = input.trim();
+    let rest = if let Some(id) = text.strip_prefix("spotify:playlist:") {
+        id
+    } else if let Some(pos) = text.find(MARKER) {
+        &text[pos + MARKER.len()..]
+    } else {
+        return None;
+    };
+    let id: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric())
+        .collect();
+    (id.len() >= 10).then_some(id)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum QueueStatus {
+    Queued,
+    Reading,
+    Searching,
+    Adding,
+    Done,
+    Attention,
+    Failed,
+    Cancelled,
+    Interrupted,
+}
+
+impl QueueStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Queued => "Queued",
+            Self::Reading => "Reading",
+            Self::Searching => "Searching",
+            Self::Adding => "Adding",
+            Self::Done => "Done",
+            Self::Attention => "Attention",
+            Self::Failed => "Failed",
+            Self::Cancelled => "Cancelled, resumable",
+            Self::Interrupted => "Interrupted, resumable",
+        }
+    }
+
+    pub fn chip(self) -> (&'static str, ChipTone) {
+        match self {
+            Self::Done => ("Done", ChipTone::Green),
+            Self::Attention | Self::Searching | Self::Adding | Self::Reading => {
+                ("Attention", ChipTone::Amber)
+            }
+            Self::Failed => ("Failed", ChipTone::Red),
+            Self::Queued | Self::Cancelled | Self::Interrupted => (self.label(), ChipTone::Neutral),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChipTone {
+    Green,
+    Amber,
+    Red,
+    Neutral,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct QueueItem {
+    pub url: String,
+    pub id: String,
+    pub name: String,
+    pub cover: Option<String>,
+    pub total: usize,
+    pub status: QueueStatus,
+    pub summary: String,
+    pub attention: usize,
+    pub ready: bool,
+    pub resumable: bool,
+    #[serde(skip)]
+    pub preview_tracks: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Persisted {
+    pub version: u32,
+    pub queue: Vec<QueueItem>,
+    pub advanced: bool,
+    pub width: u32,
+    pub height: u32,
+    pub window_custom: bool,
+}
+
+pub const PERSIST_VERSION: u32 = 1;
+
+pub fn window_size_for(
+    width: u32,
+    height: u32,
+    custom: bool,
+    monitor: Option<(u32, u32)>,
+) -> (u32, u32) {
+    if !custom {
+        return (760, 600);
+    }
+    let max = monitor.unwrap_or((3840, 2160));
+    (
+        width.clamp(620, max.0.max(620)),
+        height.clamp(460, max.1.max(460)),
+    )
+}
+
+pub fn blank_persisted() -> Persisted {
+    Persisted {
+        version: PERSIST_VERSION,
+        queue: Vec::new(),
+        advanced: false,
+        width: 760,
+        height: 600,
+        window_custom: false,
+    }
+}
+
+pub fn enqueue(
+    queue: &mut Vec<QueueItem>,
+    url: &str,
+    name: &str,
+    total: usize,
+) -> std::result::Result<usize, &'static str> {
+    let id = parse_spotify_id(url).ok_or("Paste a public Spotify playlist link")?;
+    if queue.iter().any(|item| item.id == id) {
+        return Err("Already queued");
+    }
+    queue.push(QueueItem {
+        url: url.trim().to_owned(),
+        id,
+        name: name.to_owned(),
+        cover: None,
+        total,
+        status: QueueStatus::Queued,
+        summary: String::new(),
+        attention: 0,
+        ready: false,
+        resumable: false,
+        preview_tracks: Vec::new(),
+    });
+    Ok(queue.len() - 1)
+}
+
+pub fn remove_at(queue: &mut Vec<QueueItem>, index: usize) -> bool {
+    if index < queue.len() {
+        queue.remove(index);
+        true
+    } else {
+        false
+    }
+}
+
+pub fn move_selection(selected: Option<usize>, len: usize, delta: isize) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    let current = selected.unwrap_or(0) as isize;
+    Some(current.saturating_add(delta).clamp(0, len as isize - 1) as usize)
+}
+
+pub fn next_queued(queue: &[QueueItem]) -> Option<usize> {
+    queue
+        .iter()
+        .position(|item| item.status == QueueStatus::Queued)
+}
+
+pub fn restore(persisted: &Persisted) -> Persisted {
+    let mut out = persisted.clone();
+    for item in &mut out.queue {
+        let (status, resumable) = restore_status(item.status);
+        item.status = status;
+        item.resumable = resumable;
+        item.summary.clear();
+        item.attention = 0;
+        item.ready = false;
+        item.preview_tracks.clear();
+    }
+    out.version = PERSIST_VERSION;
+    out
+}
+
+pub fn persistence_roundtrip(persisted: &Persisted) -> serde_json::Result<Persisted> {
+    let text = serde_json::to_string(persisted)?;
+    serde_json::from_str(&text)
+}
+
+pub fn percent(done: usize, total: usize) -> usize {
+    if total == 0 {
+        0
+    } else {
+        (done.min(total) * 100 / total).min(100)
+    }
+}
+
+pub fn live_phase(view: &RunView) -> String {
+    let phase = view.phase.to_ascii_lowercase();
+    if phase.contains("read") {
+        "reading".to_owned()
+    } else if phase.contains("search") {
+        format!("searching {}%", percent(view.done, view.total))
+    } else if phase.contains("add") {
+        format!("adding {}%", percent(view.done, view.total))
+    } else if view.live {
+        "transferring".to_owned()
+    } else {
+        "finished".to_owned()
+    }
+}
+
+pub fn live_counts(view: &RunView) -> (usize, usize, usize) {
+    let counts = view.counts;
+    (
+        counts.added,
+        counts.skipped,
+        counts.refused + counts.not_sent + counts.unverified,
+    )
+}
+
+pub fn status_from_view(view: &RunView) -> QueueStatus {
+    if view.error.is_some() {
+        QueueStatus::Failed
+    } else if view.live {
+        let phase = view.phase.to_ascii_lowercase();
+        if phase.contains("read") {
+            QueueStatus::Reading
+        } else if phase.contains("search") {
+            QueueStatus::Searching
+        } else {
+            QueueStatus::Adding
+        }
+    } else if live_counts(view).2 > 0 {
+        QueueStatus::Attention
+    } else {
+        QueueStatus::Done
+    }
+}
+
+pub fn outcome_glyph(outcome: &Outcome) -> &'static str {
+    match outcome {
+        Outcome::Added | Outcome::Matched => "✓",
+        Outcome::Duplicate => "=",
+        Outcome::Skipped | Outcome::NotSent => "-",
+        Outcome::Refused => "×",
+        Outcome::Unverified => "!",
+        Outcome::Pending => "·",
+        Outcome::Searching => "…",
+    }
+}
+
+fn rgb_to_hsl([r, g, b]: [u8; 3]) -> (f32, f32, f32) {
+    let r = r as f32 / 255.0;
+    let g = g as f32 / 255.0;
+    let b = b as f32 / 255.0;
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let lightness = (max + min) / 2.0;
+    let delta = max - min;
+    if delta == 0.0 {
+        return (0.0, 0.0, lightness);
+    }
+    let saturation = delta / (1.0 - (2.0 * lightness - 1.0).abs());
+    let hue = if max == r {
+        ((g - b) / delta) % 6.0
+    } else if max == g {
+        (b - r) / delta + 2.0
+    } else {
+        (r - g) / delta + 4.0
+    };
+    ((hue * 60.0 + 360.0) % 360.0, saturation, lightness)
+}
+
+fn hsl_to_rgb(hue: f32, saturation: f32, lightness: f32) -> [u8; 3] {
+    let chroma = (1.0 - (2.0 * lightness - 1.0).abs()) * saturation;
+    let x = chroma * (1.0 - ((hue / 60.0) % 2.0 - 1.0).abs());
+    let m = lightness - chroma / 2.0;
+    let (r, g, b) = match (hue / 60.0) as u32 % 6 {
+        0 => (chroma, x, 0.0),
+        1 => (x, chroma, 0.0),
+        2 => (0.0, chroma, x),
+        3 => (0.0, x, chroma),
+        4 => (x, 0.0, chroma),
+        _ => (chroma, 0.0, x),
+    };
+    [
+        ((r + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+        ((g + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+        ((b + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+    ]
+}
+
+pub fn accent_from_pixels(rgba: &[u8], width: usize, height: usize) -> [u8; 3] {
+    if width == 0 || height == 0 {
+        return [0xD8, 0xB2, 0x6A];
+    }
+    let mut sums = [0u32; 3];
+    for y in 0..8 {
+        for x in 0..8 {
+            let px = (x * width / 8).min(width - 1);
+            let py = (y * height / 8).min(height - 1);
+            let offset = (py * width + px) * 4;
+            if offset + 2 < rgba.len() {
+                sums[0] += rgba[offset] as u32;
+                sums[1] += rgba[offset + 1] as u32;
+                sums[2] += rgba[offset + 2] as u32;
+            }
+        }
+    }
+    let average = [
+        (sums[0] / 64) as u8,
+        (sums[1] / 64) as u8,
+        (sums[2] / 64) as u8,
+    ];
+    let (hue, saturation, lightness) = rgb_to_hsl(average);
+    if saturation < 0.05 {
+        return [0xD8, 0xB2, 0x6A];
+    }
+    hsl_to_rgb(
+        hue,
+        (saturation * 1.35).max(0.35).min(1.0),
+        lightness.clamp(0.45, 0.62),
+    )
+}
+
+pub fn lerp_rgb(from: [u8; 3], to: [u8; 3], t: f32) -> [u8; 3] {
+    let t = t.clamp(0.0, 1.0);
+    let mix = |a: u8, b: u8| -> u8 {
+        (a as f32 + (b as f32 - a as f32) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    [
+        mix(from[0], to[0]),
+        mix(from[1], to[1]),
+        mix(from[2], to[2]),
+    ]
+}
+
+pub fn lerp_t(elapsed_ms: u128, duration_ms: u128) -> f32 {
+    if duration_ms == 0 {
+        return 1.0;
+    }
+    (elapsed_ms as f32 / duration_ms as f32).clamp(0.0, 1.0)
+}
+
+pub fn is_cookie_paste(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("sapisid=")
+        || lower.contains("__secure-3psid=")
+        || lower.starts_with("cookie:")
+        || lower.contains("# netscape http cookie file")
+        || lower.contains("#httponly_")
+        || (lower.contains("\t") && lower.contains("youtube.com"))
+}
+
+pub fn prefetch_target(queue: &[QueueItem], active: Option<usize>) -> Option<usize> {
+    let from = active? + 1;
+    queue
+        .iter()
+        .enumerate()
+        .skip(from)
+        .find(|(_, item)| item.status == QueueStatus::Queued && !item.ready)
+        .map(|(index, _)| index)
+}
+
+pub fn restore_status(status: QueueStatus) -> (QueueStatus, bool) {
+    match status {
+        QueueStatus::Reading | QueueStatus::Searching | QueueStatus::Adding => {
+            (QueueStatus::Interrupted, true)
+        }
+        QueueStatus::Cancelled => (QueueStatus::Cancelled, true),
+        other => (other, false),
+    }
+}
+
+pub fn can_remove(index: usize, active: Option<usize>) -> bool {
+    active != Some(index)
+}
+
+pub fn can_transfer(connected: bool, count: usize, running: bool) -> bool {
+    connected && count > 0 && !running
+}
+
+pub fn error_sentence(kind: ErrKind, msg: &str) -> String {
+    let detail = truncate(msg, 60);
+    let action = match kind {
+        ErrKind::Auth => "Choose a newer cookie export.",
+        ErrKind::Throttle => "Will retry in 60 seconds.",
+        ErrKind::Transient => "Retried once and kept its row.",
+        ErrKind::Parse => "Upstream shape changed - nothing was guessed.",
+        ErrKind::Source => "Check that the playlist is public.",
+        ErrKind::User => "Fix the link and try again.",
+        ErrKind::Write => "The write was refused - check the cookie and the playlist limit.",
+        ErrKind::Unknown => "No cause established - check the audit tail.",
+    };
+    format!("{}, {}", detail, action)
+}
+
+pub fn hint_for(
+    connected: bool,
+    queue_empty: bool,
+    attention: usize,
+    resumed: Option<(usize, usize)>,
+) -> Option<String> {
+    if !connected {
+        Some("Connect YouTube Music to transfer".to_owned())
+    } else if queue_empty {
+        Some("paste a link to queue a playlist".to_owned())
+    } else if attention > 0 {
+        Some(format!("{} tracks need a look - open details", attention))
+    } else {
+        resumed.map(|(done, total)| {
+            format!("resumed {} of {}", group_digits(done), group_digits(total))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Outcome, Track};
+
+    fn counts() -> Counts {
+        Counts {
+            added: 100,
+            matched: 20,
+            skipped: 7,
+            duplicate: 3,
+            refused: 2,
+            not_sent: 1,
+            unverified: 4,
+        }
+    }
+
+    #[test]
+    fn filter_counts_cover_every_outcome_without_double_counting() {
+        let c = counts();
+        assert_eq!(filter_counts(&c, 137), [137, 100, 20, 7, 3, 7]);
+        assert_eq!(Filter::new(5).label(), "Attention");
+        assert!(Filter(5).matches(&Outcome::Refused));
+        assert!(Filter(5).matches(&Outcome::NotSent));
+        assert!(Filter(5).matches(&Outcome::Unverified));
+        assert!(!Filter(5).matches(&Outcome::Skipped));
+        assert!(Filter(0).matches(&Outcome::Pending));
+        assert!(Filter::new(99).label() == "Attention");
+    }
+
+    #[test]
+    fn progress_and_title_format_use_grouped_numbers() {
+        assert_eq!(group_digits(5000), "5 000");
+        assert_eq!(group_digits(0), "0");
+        assert_eq!(format_progress(1234, 5000), "1 234 of 5 000, 24%");
+        assert_eq!(format_progress(5000, 5000), "5 000 of 5 000, 100%");
+        assert_eq!(format_progress(0, 0), "0 of 0, 0%");
+        assert_eq!(format_progress(9, 0), "0 of 0, 0%");
+        assert_eq!(
+            format_window_title("  Mixtape  ", 5000),
+            "sp2yt - Mixtape, 5 000"
+        );
+        assert_eq!(format_window_title("", 0), "sp2yt");
+    }
+
+    #[test]
+    fn state_pill_tells_terminal_truth() {
+        let mut view = RunView::default();
+        assert_eq!(state_tone(&view, false), Tone::Waiting);
+        assert_eq!(state_label(&view, false), "idle");
+        view.live = true;
+        view.phase = "adding".to_owned();
+        view.done = 12;
+        view.total = 100;
+        assert_eq!(state_tone(&view, false), Tone::Waiting);
+        assert_eq!(state_label(&view, false), "adding, 12 of 100");
+        view.live = false;
+        view.summary = "added 100 of 100".to_owned();
+        assert_eq!(state_tone(&view, false), Tone::Proved);
+        assert_eq!(state_label(&view, false), "added 100 of 100");
+        view.error = Some("cookie expired".to_owned());
+        assert_eq!(state_tone(&view, false), Tone::Failed);
+        assert_eq!(state_label(&view, false), "Stopped, cookie expired");
+        assert_eq!(state_tone(&view, true), Tone::Failed);
+        view.error = None;
+        view.summary.clear();
+        assert_eq!(state_tone(&view, true), Tone::Waiting);
+    }
+
+    #[test]
+    fn paste_handoff_accepts_file_text_and_header_value() {
+        let file = "# Netscape HTTP Cookie File
+.youtube.com	TRUE	/	TRUE	0	SID	abc
+";
+        assert_eq!(cookie_payload(file), file.trim_end());
+        assert!(is_netscape_file(file));
+        assert_eq!(
+            cookie_payload("  Cookie: SID=abc; HSID=def  "),
+            "SID=abc; HSID=def"
+        );
+        assert_eq!(cookie_payload(" SID=abc; HSID=def "), "SID=abc; HSID=def");
+        assert_eq!(cookie_payload("   "), "");
+        assert!(!is_netscape_file("SID=abc"));
+    }
+
+    #[test]
+    fn long_labels_are_ellipsized() {
+        assert_eq!(truncate("ABCDE", 5), "ABCDE");
+        assert_eq!(truncate("ABCDEFGH", 5), "ABCD…");
+        assert_eq!(truncate("YouTube Music", 8), "YouTube…");
+    }
+
+    #[test]
+    fn window_size_restore_uses_design_size_without_a_drag() {
+        assert_eq!(window_size_for(1107, 844, false, None), (760, 600));
+        assert_eq!(window_size_for(1107, 844, true, None), (1107, 844));
+        assert_eq!(
+            window_size_for(100, 100, true, Some((1920, 1080))),
+            (620, 460)
+        );
+        assert_eq!(
+            window_size_for(3000, 2000, true, Some((1920, 1080))),
+            (1920, 1080)
+        );
+    }
+
+    #[test]
+    fn detected_cookie_expiry_is_labeled_without_a_value() {
+        assert_eq!(expiry_label(0, 1_700_000_000), "expiry unknown");
+        assert_eq!(expiry_label(1_700_000_000, 1_700_000_000), "expired");
+        assert_eq!(
+            expiry_label(1_700_000_000 + 3 * 86_400, 1_700_000_000),
+            "expires in 3 d"
+        );
+    }
+
+    #[test]
+    fn five_thousand_rows_render_one_visible_page() {
+        let range = 4980..5020;
+        assert_eq!(window_bounds(&range, 5000), Some(4980..5000));
+        assert_eq!(window_bounds(&(0..40), 5000), Some(0..40));
+        assert_eq!(window_bounds(&(2500..2540), 5000), Some(2500..2540));
+        assert_eq!(window_bounds(&(5000..5040), 5000), None);
+        let visible = window_bounds(&range, 5000).unwrap();
+        assert_eq!(visible.len(), 20);
+        assert_eq!(visible.end - visible.start, 20);
+        assert_eq!(window_bounds(&(10..10), 5000), None);
+    }
+
+    #[test]
+    fn keyboard_mapping_table() {
+        let none = Modifiers::NONE;
+        let alt = Modifiers::ALT;
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Default::default()
+        };
+        assert_eq!(map_key(Key::J, none, false), Some(KeyAction::ScrollDown));
+        assert_eq!(map_key(Key::K, none, false), Some(KeyAction::ScrollUp));
+        assert_eq!(
+            map_key(Key::ArrowDown, none, false),
+            Some(KeyAction::SelectDown)
+        );
+        assert_eq!(
+            map_key(Key::ArrowUp, none, false),
+            Some(KeyAction::SelectUp)
+        );
+        assert_eq!(map_key(Key::Delete, none, false), Some(KeyAction::Delete));
+        for (key, index) in [
+            (Key::Num1, 0),
+            (Key::Num2, 1),
+            (Key::Num3, 2),
+            (Key::Num4, 3),
+            (Key::Num5, 4),
+            (Key::Num6, 5),
+        ] {
+            assert_eq!(map_key(key, alt, false), Some(KeyAction::Filter(index)));
+        }
+        assert_eq!(map_key(Key::Slash, none, false), Some(KeyAction::FocusLink));
+        assert_eq!(map_key(Key::Enter, ctrl, false), Some(KeyAction::Start));
+        assert_eq!(map_key(Key::Enter, ctrl, true), Some(KeyAction::Start));
+        assert_eq!(map_key(Key::Escape, none, false), Some(KeyAction::Cancel));
+        assert_eq!(map_key(Key::Escape, none, true), Some(KeyAction::Cancel));
+        assert_eq!(map_key(Key::J, none, true), None);
+        assert_eq!(map_key(Key::Slash, none, true), None);
+        assert_eq!(map_key(Key::Enter, none, false), None);
+        assert_eq!(map_key(Key::J, alt, false), None);
+        assert_eq!(map_key(Key::Num7, alt, false), None);
+        assert_eq!(map_key(Key::K, ctrl, false), None);
+    }
+
+    #[test]
+    fn failure_lines_are_paste_ready() {
+        let row = Row {
+            index: 11,
+            track: Track {
+                title: "Song".to_owned(),
+                artist: "Artist".to_owned(),
+                ..Default::default()
+            },
+            outcome: Outcome::Skipped,
+            video_id: None,
+            reason: "no confident match".to_owned(),
+        };
+        assert_eq!(
+            format_failure_row(&row),
+            "12. Song — Artist — no confident match"
+        );
+        let bare = Row {
+            index: 0,
+            outcome: Outcome::Refused,
+            ..Default::default()
+        };
+        assert_eq!(
+            format_failure_row(&bare),
+            "1. untitled — unknown artist — refused"
+        );
+    }
+
+    #[test]
+    fn playlist_ids_are_extracted_from_both_link_forms() {
+        let id = "37i9dQZF1DXcBWIGoYBM5M";
+        assert_eq!(
+            parse_spotify_id(&format!("https://open.spotify.com/playlist/{id}?si=abc")).as_deref(),
+            Some(id)
+        );
+        assert_eq!(
+            parse_spotify_id(&format!("spotify:playlist:{id}")).as_deref(),
+            Some(id)
+        );
+        assert_eq!(
+            parse_spotify_id("https://youtube.com/playlist?list=x"),
+            None
+        );
+        assert_eq!(
+            parse_spotify_id("https://open.spotify.com/playlist/short"),
+            None
+        );
+    }
+
+    #[test]
+    fn queue_add_remove_and_dedupe() {
+        let mut queue = Vec::new();
+        let first = "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M";
+        let second = "spotify:playlist:37i9dQZF1DXcBWIGoYBM5N";
+        assert_eq!(enqueue(&mut queue, first, "Today", 100), Ok(0));
+        assert_eq!(enqueue(&mut queue, second, "Other", 20), Ok(1));
+        assert_eq!(
+            enqueue(&mut queue, first, "Again", 100),
+            Err("Already queued")
+        );
+        assert_eq!(
+            enqueue(&mut queue, "not a link", "Bad", 0),
+            Err("Paste a public Spotify playlist link")
+        );
+        assert_eq!(queue.len(), 2);
+        assert!(remove_at(&mut queue, 0));
+        assert_eq!(queue[0].name, "Other");
+        assert!(!remove_at(&mut queue, 9));
+        assert_eq!(move_selection(Some(0), 2, -1), Some(0));
+        assert_eq!(move_selection(Some(0), 2, 1), Some(1));
+        assert_eq!(move_selection(Some(1), 2, 1), Some(1));
+        assert_eq!(move_selection(None, 0, 1), None);
+    }
+
+    #[test]
+    fn status_chips_carry_only_the_protocol_tones() {
+        assert_eq!(QueueStatus::Done.chip(), ("Done", ChipTone::Green));
+        assert_eq!(
+            QueueStatus::Attention.chip(),
+            ("Attention", ChipTone::Amber)
+        );
+        assert_eq!(
+            QueueStatus::Searching.chip(),
+            ("Attention", ChipTone::Amber)
+        );
+        assert_eq!(QueueStatus::Failed.chip(), ("Failed", ChipTone::Red));
+        assert_eq!(QueueStatus::Queued.chip(), ("Queued", ChipTone::Neutral));
+        assert_eq!(
+            QueueStatus::Cancelled.chip(),
+            ("Cancelled, resumable", ChipTone::Neutral)
+        );
+    }
+
+    #[test]
+    fn sequential_advance_picks_only_queued_items() {
+        let mut queue = Vec::new();
+        for suffix in ["M", "N", "P"] {
+            enqueue(
+                &mut queue,
+                &format!("spotify:playlist:37i9dQZF1DXcBWIGoYBM5{suffix}"),
+                "x",
+                1,
+            )
+            .unwrap();
+        }
+        assert_eq!(next_queued(&queue), Some(0));
+        queue[0].status = QueueStatus::Done;
+        assert_eq!(next_queued(&queue), Some(1));
+        queue[1].status = QueueStatus::Failed;
+        assert_eq!(next_queued(&queue), Some(2));
+        queue[2].status = QueueStatus::Cancelled;
+        assert_eq!(next_queued(&queue), None);
+    }
+
+    #[test]
+    fn persistence_roundtrip_restores_queue_without_fake_results() {
+        let mut queue = Vec::new();
+        enqueue(
+            &mut queue,
+            "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M",
+            "Today",
+            100,
+        )
+        .unwrap();
+        queue[0].status = QueueStatus::Done;
+        queue[0].summary = "added 100 of 100".to_owned();
+        queue[0].attention = 3;
+        let saved = Persisted {
+            version: PERSIST_VERSION,
+            queue: queue.clone(),
+            advanced: true,
+            width: 900,
+            height: 800,
+            window_custom: true,
+        };
+        let loaded = persistence_roundtrip(&saved).unwrap();
+        assert_eq!(loaded, saved);
+        let restored = restore(&loaded);
+        assert_eq!(restored.queue[0].status, QueueStatus::Done);
+        assert!(restored.queue[0].summary.is_empty());
+        assert_eq!(restored.queue[0].attention, 0);
+        assert!(restored.advanced);
+        assert_eq!((restored.width, restored.height), (900, 800));
+        assert!(restored.window_custom);
+    }
+
+    #[test]
+    fn live_strip_math_reports_phase_counts_and_progress() {
+        let mut view = RunView::default();
+        view.live = true;
+        view.phase = "reading playlist".to_owned();
+        assert_eq!(live_phase(&view), "reading");
+        assert_eq!(status_from_view(&view), QueueStatus::Reading);
+        view.phase = "searching".to_owned();
+        view.done = 42;
+        view.total = 100;
+        assert_eq!(live_phase(&view), "searching 42%");
+        assert_eq!(percent(view.done, view.total), 42);
+        assert_eq!(status_from_view(&view), QueueStatus::Searching);
+        view.phase = "adding".to_owned();
+        view.counts.added = 61;
+        view.counts.skipped = 4;
+        view.counts.unverified = 2;
+        assert_eq!(live_phase(&view), "adding 42%");
+        assert_eq!(live_counts(&view), (61, 4, 2));
+        assert_eq!(status_from_view(&view), QueueStatus::Adding);
+        view.live = false;
+        view.summary = "added 100 of 100".to_owned();
+        assert_eq!(status_from_view(&view), QueueStatus::Attention);
+        view.counts.unverified = 0;
+        assert_eq!(status_from_view(&view), QueueStatus::Done);
+        view.error = Some("cookie expired".to_owned());
+        assert_eq!(status_from_view(&view), QueueStatus::Failed);
+    }
+
+    #[test]
+    fn accent_extraction_boosts_saturation_and_clamps_lightness() {
+        let rgb = accent_from_pixels(&[40, 60, 80, 255], 1, 1);
+        assert!(rgb[2] > rgb[0]);
+        assert!(rgb[0] >= 60 && rgb[0] <= 190);
+        let dark = accent_from_pixels(&[0, 0, 0, 255], 1, 1);
+        assert_eq!(dark, [0xD8, 0xB2, 0x6A]);
+        let bright = accent_from_pixels(&[255, 255, 255, 255], 1, 1);
+        assert_eq!(bright, [0xD8, 0xB2, 0x6A]);
+    }
+
+    #[test]
+    fn accent_lerp_is_bounded_and_time_driven() {
+        assert_eq!(lerp_t(0, 300), 0.0);
+        assert_eq!(lerp_t(150, 300), 0.5);
+        assert_eq!(lerp_t(900, 300), 1.0);
+        assert_eq!(lerp_rgb([0, 0, 0], [100, 200, 50], 0.0), [0, 0, 0]);
+        assert_eq!(lerp_rgb([0, 0, 0], [100, 200, 50], 1.0), [100, 200, 50]);
+        assert_eq!(lerp_rgb([0, 0, 0], [100, 200, 50], 0.5), [50, 100, 25]);
+    }
+
+    #[test]
+    fn outcome_glyphs_are_single_characters() {
+        assert_eq!(outcome_glyph(&Outcome::Added), "✓");
+        assert_eq!(outcome_glyph(&Outcome::Duplicate), "=");
+        assert_eq!(outcome_glyph(&Outcome::Refused), "×");
+        assert_eq!(outcome_glyph(&Outcome::Unverified), "!");
+        assert_eq!(outcome_glyph(&Outcome::Searching), "…");
+    }
+
+    #[test]
+    fn smart_paste_routes_cookie_text() {
+        assert!(is_cookie_paste("SAPISID=abc; SID=xyz"));
+        assert!(is_cookie_paste(
+            "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/"
+        ));
+        assert!(is_cookie_paste("Cookie: SAPISID=abc"));
+        assert!(!is_cookie_paste(
+            "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M"
+        ));
+        assert!(!is_cookie_paste("spotify:playlist:37i9dQZF1DXcBWIGoYBM5M"));
+    }
+
+    #[test]
+    fn prefetch_target_is_one_ahead_and_never_past_queue() {
+        let mut queue = Vec::new();
+        for suffix in ["M", "N", "P"] {
+            enqueue(
+                &mut queue,
+                &format!("spotify:playlist:37i9dQZF1DXcBWIGoYBM5{suffix}"),
+                "x",
+                1,
+            )
+            .unwrap();
+        }
+        assert_eq!(prefetch_target(&queue, Some(0)), Some(1));
+        queue[1].ready = true;
+        assert_eq!(prefetch_target(&queue, Some(0)), Some(2));
+        assert_eq!(prefetch_target(&queue, Some(2)), None);
+        assert_eq!(prefetch_target(&queue, None), None);
+    }
+
+    #[test]
+    fn interrupts_restore_as_resumable_never_done() {
+        assert_eq!(
+            restore_status(QueueStatus::Reading),
+            (QueueStatus::Interrupted, true)
+        );
+        assert_eq!(
+            restore_status(QueueStatus::Searching),
+            (QueueStatus::Interrupted, true)
+        );
+        assert_eq!(
+            restore_status(QueueStatus::Adding),
+            (QueueStatus::Interrupted, true)
+        );
+        assert_eq!(
+            restore_status(QueueStatus::Cancelled),
+            (QueueStatus::Cancelled, true)
+        );
+        assert_eq!(
+            restore_status(QueueStatus::Done),
+            (QueueStatus::Done, false)
+        );
+        assert_eq!(
+            restore_status(QueueStatus::Failed),
+            (QueueStatus::Failed, false)
+        );
+    }
+
+    #[test]
+    fn error_kinds_map_to_sentences_with_an_action() {
+        let kinds = [
+            ErrKind::Auth,
+            ErrKind::Throttle,
+            ErrKind::Transient,
+            ErrKind::Parse,
+            ErrKind::Source,
+            ErrKind::User,
+            ErrKind::Write,
+            ErrKind::Unknown,
+        ];
+        for kind in kinds {
+            let sentence = error_sentence(kind, "upstream said no");
+            assert!(sentence.contains(','), "{:?}: {}", kind, sentence);
+            assert!(sentence.ends_with('.'), "{:?}: {}", kind, sentence);
+            assert!(!sentence.contains("AppError"), "{}", sentence);
+        }
+        assert!(error_sentence(ErrKind::Auth, "cookie expired").contains("newer cookie"));
+        assert!(error_sentence(ErrKind::Source, "page short").contains("public"));
+    }
+
+    #[test]
+    fn guard_rails_matrix() {
+        assert!(!can_remove(0, Some(0)));
+        assert!(can_remove(1, Some(0)));
+        assert!(can_remove(0, None));
+        assert!(!can_transfer(false, 1, false));
+        assert!(!can_transfer(true, 0, false));
+        assert!(!can_transfer(true, 1, true));
+        assert!(can_transfer(true, 1, false));
+    }
+
+    #[test]
+    fn only_one_hint_is_shown_in_priority_order() {
+        assert_eq!(
+            hint_for(false, true, 3, Some((812, 2500))).as_deref(),
+            Some("Connect YouTube Music to transfer")
+        );
+        assert_eq!(
+            hint_for(true, true, 3, Some((812, 2500))).as_deref(),
+            Some("paste a link to queue a playlist")
+        );
+        assert_eq!(
+            hint_for(true, false, 3, Some((812, 2500))).as_deref(),
+            Some("3 tracks need a look - open details")
+        );
+        assert_eq!(
+            hint_for(true, false, 0, Some((812, 2500))).as_deref(),
+            Some("resumed 812 of 2 500")
+        );
+        assert_eq!(hint_for(true, false, 0, None), None);
+    }
+}
