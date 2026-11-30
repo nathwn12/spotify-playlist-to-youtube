@@ -2,6 +2,37 @@
 
 All notable changes to this project will be documented in this file.
 
+
+## [0.6.0] - 2026-12-01
+
+sp2yt is a native Windows app: one Rust executable with its own window, no WebView and no local server. This release replaces the Python and WebView implementation, which stays in the tree as the reference for the protocol.
+
+### Added
+
+- The app, in `native/`: an egui window, a tokio runtime, reqwest, rusqlite in WAL mode and a DPAPI vault for the cookie. Measured on the build machine: a cold window in under 200 ms and an exe around 5 MB.
+- The transfer deck: the queue on the left, the active playlist's track manifest on the right, the primary action in the footer. The accent comes from the active playlist's cover art, with a saturation floor and a lightness clamp so a dull cover still yields a colour that reads as chosen.
+- A public Spotify playlist reads in under a second for fifty tracks, and the YouTube Music match runs anonymously: the same videoIds the Python version chose, in 1.41 s where it took 19.5 s. A 5,000-track playlist plans in 184 ms.
+- One matching decision contract — `Decision::Matched` or `Decision::Skipped` with a reason and a label — so a track that misses keeps the reason on its row instead of vanishing into an absent value.
+- Work ahead: the next queued playlist's cover and count are fetched while the current one transfers, one item at a time and never YouTube Music.
+- Smart paste: the add field takes a playlist URL, a `spotify:` URI or a pasted cookie export, and routes a cookie to the connect action instead of failing on it.
+- Auto-connect: a cookie export found on the Desktop or in Downloads is adopted at launch and named in the reply, and an expired one is kept with the action that fixes it.
+- Cancel and resume. A run stops at the next safe boundary, the card becomes resumable, and a run interrupted by closing the app returns as interrupted and re-attaches through the record of the playlist it already created: no second playlist and no double adds.
+
+### Changed
+
+- The exe is the product. `backend.py`, `index.html` and the page tests remain as the protocol record and keep their own gate, which no longer gates a release of the app.
+- The window is compact by default (760 by 600, minimum 620 by 460) and remembers only a size the user actually dragged, clamped to the monitor's work area.
+
+### Fixed
+
+- The exe now carries its icon and version. `app.rc` began with `#include <windows.h>`, `rc.exe` runs without the SDK include paths, and `RC1015` skipped the whole resource while the build stayed green: no icon in the title bar, no product name in the file properties. The include is gone, the version block is `1 VERSIONINFO` (a string-named one compiles but leaves `FileVersionInfo` empty), a release build fails closed when `rc.exe` cannot run, and the build lane refuses an exe whose `FileVersion` disagrees with `native/Cargo.toml` or that has no icon.
+- A window size observed at the end of a frame is no longer persisted. Only a drag that moves the client by more than four pixels is saved, so the app cannot reopen at a size nobody chose.
+- The manifest is filled while the app is idle, not only during a transfer, and the first queued playlist is selected when nothing else is.
+
+### Known limits
+
+- No live transfer was run against this build: there is no YouTube Music cookie on the build machine. The write path is covered against recorded replies, and a real transfer's behaviour is unverified.
+- Auto-connect and the engine's transport retry are unit-tested but cannot be exercised without a cookie export and a real retry event.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 

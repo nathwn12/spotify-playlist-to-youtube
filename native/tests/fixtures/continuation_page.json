@@ -1,0 +1,8 @@
+{
+  "appendContinuationItemsAction": {
+    "continuationItems": [
+      { "musicResponsiveListItemRenderer": { "playlistItemData": { "videoId": "ccccccccccc" } } },
+      { "continuationItemRenderer": { "continuationCommand": { "token": "PAGE3TOKEN" } } }
+    ]
+  }
+}

@@ -5,7 +5,7 @@ import sys
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SHOTS = ("assets/app.png", "assets/app-setup.png")
-WANT = (824, 825)
+WANT = (760, 600)
 BANNED = ("advanced drawer", "forget saved cookies", "#ytcookie")
 TAG = "v0.2.0"
 PNG_SIG = b"\x89PNG\r\n\x1a\n"
@@ -85,9 +85,7 @@ def main() -> int:
     for line in skips:
         sys.stdout.write(f"skip: {TAG} shot comparison for {line}" + "\n")
     if skips:
-        sys.stdout.write(
-            f"tag comparison vs {TAG}: NOT verified for {len(skips)} of {len(SHOTS)} shots" + "\n"
-        )
+        sys.stdout.write(f"tag comparison vs {TAG}: NOT verified for {len(skips)} of {len(SHOTS)} shots" + "\n")
     else:
         sys.stdout.write(f"tag comparison vs {TAG}: both shots differ from the tagged bytes" + "\n")
     return 0

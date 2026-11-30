@@ -1,0 +1,6 @@
+# Netscape HTTP Cookie File
+.music.youtube.com	TRUE	/	TRUE	0	SAPISID	old_sid
+#HttpOnly_.music.youtube.com	TRUE	/	TRUE	0	__Secure-3PAPISID	new_sid
+.music.youtube.com	TRUE	/	TRUE	0	__Host-check	__Host-
+.music.youtube.com	TRUE	/	TRUE	0	SID	session_value
+.music.youtube.com	TRUE	/	TRUE	0	SAPISID	final_sid
