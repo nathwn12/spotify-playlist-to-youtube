@@ -19,3 +19,4 @@ venv/
 native/target/
 native/target-*/
 native/*.log
+.worktrees/
