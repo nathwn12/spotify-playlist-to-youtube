@@ -18,7 +18,17 @@ use windows::Win32::Security::Cryptography::{
 
 use crate::model::{self, AppError, Candidate, Created, Privacy, Result, Settings, Store};
 
-const YT_AUTH: [&str; 3] = ["SAPISID", "__Secure-3PAPISID", "__Secure-1PAPISID"];
+const YT_AUTH: [&str; 9] = [
+    "SID",
+    "HSID",
+    "SSID",
+    "APISID",
+    "SAPISID",
+    "__Secure-1PSID",
+    "__Secure-3PSID",
+    "__Secure-1PAPISID",
+    "__Secure-3PAPISID",
+];
 const SP_AUTH: [&str; 2] = ["sp_dc", "sp_key"];
 const COOKIE_MAX_FILES: usize = 200;
 const COOKIE_MAX_READ: u64 = 200_000;
@@ -123,6 +133,71 @@ fn push_pair(pairs: &mut Vec<(String, String)>, k: String, v: String) {
     }
 }
 
+/// A Netscape row is domain/flag/path/secure/expiry/name/value. Tabs or runs of
+/// spaces both separate fields: a clipboard round trip flattens the tabs. A
+/// space-separated row needs an integer expiry so a pasted name=value line is
+/// never mistaken for one.
+fn netscape_fields(line: &str) -> Option<Vec<String>> {
+    let tabbed = line.contains('\t');
+    let fields: Vec<String> = if tabbed {
+        line.split('\t').map(str::to_string).collect()
+    } else {
+        line.split_whitespace().map(str::to_string).collect()
+    };
+    if fields.len() < 7 || (!tabbed && fields[4].trim().parse::<i64>().is_err()) {
+        return None;
+    }
+    Some(fields)
+}
+
+fn cookie_names(raw: &str) -> Vec<String> {
+    normalize_cookie(raw)
+        .split(';')
+        .filter_map(|part| part.split_once('=').map(|(k, _)| k.trim().to_string()))
+        .filter(|k| !k.is_empty())
+        .collect()
+}
+
+fn domain_matches(domain: &str, host: &str) -> bool {
+    let d = domain.trim().trim_start_matches('.').to_lowercase();
+    d == host || d.ends_with(&format!(".{host}"))
+}
+
+fn cookie_diagnostic(raw: &str, auth: &[&str]) -> String {
+    let mut domains: Vec<String> = netscape_rows(raw)
+        .iter()
+        .map(|r| r[0].trim().to_string())
+        .filter(|d| !d.is_empty())
+        .collect();
+    domains.sort();
+    domains.dedup();
+    let names = cookie_names(raw);
+    let present: Vec<&str> = auth
+        .iter()
+        .copied()
+        .filter(|a| names.iter().any(|n| n.as_str() == *a))
+        .collect();
+    format!(
+        "found {} cookies on {} (cookies: {}); auth cookies present: {}",
+        names.len(),
+        if domains.is_empty() {
+            "an unknown domain".to_string()
+        } else {
+            domains.join(", ")
+        },
+        if names.is_empty() {
+            "none".to_string()
+        } else {
+            names.join(", ")
+        },
+        if present.is_empty() {
+            "none".to_string()
+        } else {
+            present.join(", ")
+        }
+    )
+}
+
 fn normalize_cookie(raw: &str) -> String {
     if raw.is_empty() {
         return String::new();
@@ -134,7 +209,11 @@ fn normalize_cookie(raw: &str) -> String {
     {
         s = s[7..].trim().to_string();
     }
-    if !s.contains("# Netscape") && !s.contains('\t') && !s.contains('\n') {
+    if !s.contains("# Netscape")
+        && !s.contains('\t')
+        && !s.contains('\n')
+        && netscape_fields(&s).is_none()
+    {
         return s;
     }
     let mut pairs: Vec<(String, String)> = Vec::new();
@@ -154,14 +233,15 @@ fn normalize_cookie(raw: &str) -> String {
         {
             line = line[7..].trim();
         }
-        if line.contains('\t') {
-            let p: Vec<&str> = line.split('\t').collect();
-            if p.len() >= 7 {
-                let name = p[5].trim();
-                let val = p[6].trim();
-                if !name.is_empty() && !val.is_empty() && val != "__Host-" {
-                    push_pair(&mut pairs, name.to_string(), val.to_string());
-                }
+        if let Some(fields) = netscape_fields(line) {
+            let name = fields[5].trim();
+            let val = if line.contains('\t') {
+                fields[6].trim().to_string()
+            } else {
+                fields[6..].join(" ")
+            };
+            if !name.is_empty() && !val.is_empty() && val != "__Host-" {
+                push_pair(&mut pairs, name.to_string(), val);
             }
             continue;
         }
@@ -190,30 +270,26 @@ fn netscape_rows(raw: &str) -> Vec<Vec<String>> {
         if let Some(rest) = line.strip_prefix("#HttpOnly_") {
             line = rest.trim().to_string();
         }
-        if line.is_empty() || line.starts_with('#') || !line.contains('\t') {
+        if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let p: Vec<String> = line.split('\t').map(|x| x.to_string()).collect();
-        if p.len() >= 7 {
-            rows.push(p);
+        if let Some(fields) = netscape_fields(&line) {
+            rows.push(fields);
         }
     }
     rows
 }
 
 fn cookie_site(raw: &str, filename: &str) -> String {
+    let names = cookie_names(raw);
     let rows = netscape_rows(raw);
-    if YT_AUTH.iter().any(|m| raw.contains(m))
-        || rows
-            .iter()
-            .any(|r| r[0].trim().to_lowercase().ends_with(".youtube.com"))
+    if names.iter().any(|n| YT_AUTH.contains(&n.as_str()))
+        || rows.iter().any(|r| domain_matches(&r[0], "youtube.com"))
     {
         return "yt".into();
     }
-    if SP_AUTH.iter().any(|m| raw.contains(m))
-        || rows
-            .iter()
-            .any(|r| r[0].trim().to_lowercase().ends_with(".spotify.com"))
+    if names.iter().any(|n| SP_AUTH.contains(&n.as_str()))
+        || rows.iter().any(|r| domain_matches(&r[0], "spotify.com"))
     {
         return "sp".into();
     }
@@ -228,9 +304,15 @@ fn cookie_site(raw: &str, filename: &str) -> String {
 }
 
 fn cookie_shape(raw: &str, site: &str) -> (Shape, String, i64) {
+    let auth: &[&str] = if site == "yt" { &YT_AUTH } else { &SP_AUTH };
+    let diagnostic = cookie_diagnostic(raw, auth);
     let norm = normalize_cookie(raw);
     if norm.is_empty() {
-        return (Shape::Empty, "no cookie pairs in the file".into(), 0);
+        return (
+            Shape::Empty,
+            format!("no cookie pairs in the file; {diagnostic}"),
+            0,
+        );
     }
     let head: String = raw
         .trim()
@@ -239,29 +321,43 @@ fn cookie_shape(raw: &str, site: &str) -> (Shape, String, i64) {
         .collect::<String>()
         .to_lowercase();
     if head.starts_with("<!doctype") || head.contains("<html") {
-        return (Shape::Junk, "looks like an HTML page".into(), 0);
+        return (
+            Shape::Junk,
+            format!("looks like an HTML page; {diagnostic}"),
+            0,
+        );
     }
     if head.starts_with('{') || head.starts_with('[') {
-        return (Shape::Junk, "looks like JSON".into(), 0);
+        return (Shape::Junk, format!("looks like JSON; {diagnostic}"), 0);
     }
     let pairs: Vec<(&str, &str)> = norm.split(';').filter_map(|p| p.split_once('=')).collect();
     if pairs.len() < 2 {
-        return (Shape::Junk, "fewer than 2 name=value pairs".into(), 0);
+        return (
+            Shape::Junk,
+            format!("fewer than 2 name=value pairs; {diagnostic}"),
+            0,
+        );
     }
-    let auth: &[&str] = if site == "yt" { &YT_AUTH } else { &SP_AUTH };
     let mine: Vec<(String, String)> = pairs
         .iter()
-        .filter(|(k, _)| auth.contains(k))
+        .filter(|(k, _)| auth.contains(&k.trim()))
         .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
         .collect();
     if mine.is_empty() {
-        return (Shape::Junk, "no login cookie for this site".into(), 0);
+        return (
+            Shape::Junk,
+            format!(
+                "no login cookie for this site; {diagnostic}; expected one of {}",
+                auth.join(", ")
+            ),
+            0,
+        );
     }
     for (k, v) in &mine {
         if v.len() < 10 {
             return (
                 Shape::Junk,
-                format!("{k} is too short to be a cookie value"),
+                format!("{k} is too short to be a cookie value; {diagnostic}"),
                 0,
             );
         }
@@ -272,7 +368,7 @@ fn cookie_shape(raw: &str, site: &str) -> (Shape, String, i64) {
         {
             return (
                 Shape::Junk,
-                format!("{k} is a placeholder, not a cookie value"),
+                format!("{k} is a placeholder, not a cookie value; {diagnostic}"),
                 0,
             );
         }
@@ -289,7 +385,7 @@ fn cookie_shape(raw: &str, site: &str) -> (Shape, String, i64) {
     if !exps.is_empty() && !exps.contains(&0) && max_exp < now() {
         return (
             Shape::Expired,
-            "its own expiry field is in the past".into(),
+            format!("its own expiry field is in the past; {diagnostic}"),
             max_exp,
         );
     }
