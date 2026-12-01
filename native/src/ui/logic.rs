@@ -848,14 +848,15 @@ pub fn terminal_status(status: QueueStatus) -> bool {
     )
 }
 
-/// Only call it finished when every row is terminal and every created run is proven complete.
+/// Only call it finished when every row is terminal, no fatal error is set, and every run is proven complete.
 pub fn finish_hint(
     queue_terminal: bool,
     proofs: &[RunProof],
     done: usize,
     total: usize,
+    fatal: bool,
 ) -> Option<FinishHint> {
-    if !queue_terminal || proofs.is_empty() || total == 0 || done < total {
+    if fatal || !queue_terminal || proofs.is_empty() || total == 0 || done < total {
         return None;
     }
     let matched: usize = proofs.iter().map(|proof| proof.matched).sum();
@@ -878,6 +879,22 @@ pub fn finish_hint(
             ),
             tone: FinishTone::Attention,
         })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HintTone {
+    Muted,
+    Done,
+    Attention,
+}
+
+pub fn hint_tone(finish: Option<&FinishHint>, attention: usize) -> HintTone {
+    match finish.map(|claim| claim.tone) {
+        Some(FinishTone::Done) => HintTone::Done,
+        Some(FinishTone::Attention) => HintTone::Attention,
+        None if attention > 0 => HintTone::Attention,
+        None => HintTone::Muted,
     }
 }
 
@@ -1980,7 +1997,7 @@ mod tests {
             needs: 0,
         }];
         assert_eq!(
-            finish_hint(true, &proven, 47, 47),
+            finish_hint(true, &proven, 47, 47, false),
             Some(FinishHint {
                 text: "Finished · 47 of 47 added".to_owned(),
                 tone: FinishTone::Done,
@@ -1993,17 +2010,54 @@ mod tests {
             needs: 13,
         }];
         assert_eq!(
-            finish_hint(true, &unproven, 47, 47),
+            finish_hint(true, &unproven, 47, 47, false),
             Some(FinishHint {
                 text: "Finished · 34 matched · 13 need a look".to_owned(),
                 tone: FinishTone::Attention,
             })
         );
-        assert_eq!(finish_hint(false, &proven, 47, 47), None);
-        assert_eq!(finish_hint(true, &[], 47, 47), None);
-        assert_eq!(finish_hint(true, &proven, 46, 47), None);
+        assert_eq!(finish_hint(false, &proven, 47, 47, false), None);
+        assert_eq!(finish_hint(true, &[], 47, 47, false), None);
+        assert_eq!(finish_hint(true, &proven, 46, 47, false), None);
         assert!(!terminal_status(QueueStatus::Queued));
         assert!(terminal_status(QueueStatus::Done));
+    }
+
+    #[test]
+    fn attention_hint_keeps_attention_tone_without_a_finish_proof() {
+        assert_eq!(hint_tone(None, 3), HintTone::Attention);
+        assert_eq!(hint_tone(None, 0), HintTone::Muted);
+        let done = FinishHint {
+            text: String::new(),
+            tone: FinishTone::Done,
+        };
+        assert_eq!(hint_tone(Some(&done), 3), HintTone::Done);
+        let unsure = FinishHint {
+            text: String::new(),
+            tone: FinishTone::Attention,
+        };
+        assert_eq!(hint_tone(Some(&unsure), 0), HintTone::Attention);
+    }
+
+    #[test]
+    fn finish_claim_refuses_a_stale_proof_after_a_fatal_error() {
+        let stale_complete = [RunProof {
+            complete: true,
+            matched: 47,
+            needs: 0,
+        }];
+        assert_eq!(
+            finish_hint(true, &stale_complete, 47, 47, true),
+            None,
+            "a fatal rerun must not inherit an earlier complete record"
+        );
+        assert_eq!(
+            finish_hint(true, &stale_complete, 47, 47, false),
+            Some(FinishHint {
+                text: "Finished · 47 of 47 added".to_owned(),
+                tone: FinishTone::Done,
+            })
+        );
     }
 
     #[test]

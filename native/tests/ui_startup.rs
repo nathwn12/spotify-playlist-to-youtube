@@ -880,3 +880,162 @@ fn finished_hint_names_both_match_and_unproven_counts() {
         texts.iter().map(|t| &t.0).collect::<Vec<_>>()
     );
 }
+
+fn painted_colors(
+    ctx: &egui::Context,
+    width: f32,
+    height: f32,
+    app: &mut ui::App,
+) -> Vec<(String, Color32)> {
+    let input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            Vec2::new(width, height),
+        )),
+        ..Default::default()
+    };
+    let output = ctx.run(input, |ctx| app.test_draw(ctx));
+    output
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) => Some((
+                text.galley.text().to_owned(),
+                text.galley
+                    .job
+                    .sections
+                    .first()
+                    .map(|section| section.format.color)
+                    .unwrap_or(Color32::PLACEHOLDER),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+fn connected_app(engine: Arc<dyn TransferControl>, saved: ui::logic::Persisted) -> ui::App {
+    let mut app = fresh_app(engine, saved, Settings::default());
+    let cookie = format!(
+        "# Netscape HTTP Cookie File\n.music.youtube.com\tTRUE\t/\tTRUE\t2147483647\tSAPISID\t{}\n",
+        "a".repeat(24)
+    );
+    app.test_set_saved_cookie_file(&cookie, "vault", PathBuf::from("cookies.txt"));
+    app
+}
+
+#[test]
+fn attention_hint_is_painted_in_attention_tone_without_a_finish_proof() {
+    let engine = Arc::new(FakeEngine::new(0));
+    {
+        let mut view = RunView::default();
+        view.run_id = 1;
+        view.done = 1;
+        view.total = 10;
+        view.counts = Counts {
+            unverified: 3,
+            ..Default::default()
+        };
+        *engine.view.lock().unwrap() = view;
+    }
+    let mut saved = ui::logic::blank_persisted();
+    saved.seen = true;
+    saved.queue = vec![ui::logic::QueueItem {
+        url: "https://open.spotify.com/playlist/x".to_owned(),
+        id: "x".to_owned(),
+        name: "Kept".to_owned(),
+        cover: None,
+        total: 10,
+        status: ui::logic::QueueStatus::Queued,
+        summary: String::new(),
+        attention: 0,
+        ready: false,
+        resumable: false,
+        preview_tracks: Vec::new(),
+    }];
+    let mut app = connected_app(engine, saved);
+    let ctx = egui::Context::default();
+    let texts = painted_colors(&ctx, ui::MIN_SIZE.0 as f32, ui::MIN_SIZE.1 as f32, &mut app);
+    let (_, _, attention_color) = ui::App::test_hint_colors();
+    let hint = texts
+        .iter()
+        .find(|(text, _)| text.contains("3 tracks need a look"))
+        .unwrap_or_else(|| {
+            panic!(
+                "attention hint missing: {:?}",
+                texts.iter().map(|t| &t.0).collect::<Vec<_>>()
+            )
+        });
+    assert_eq!(
+        hint.1,
+        attention_color,
+        "attention hint was painted in the wrong tone: {:?}",
+        texts.iter().map(|t| (&t.0, t.1)).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn fatal_error_does_not_claim_a_plain_finish_from_a_stale_record() {
+    let record = Created {
+        spotify_id: "x".to_owned(),
+        plan: vec!["v".to_owned(); 47],
+        unknown: Vec::new(),
+        floor: 47,
+        complete: true,
+        ..Default::default()
+    };
+    let store: SharedStore = Arc::new(FakeStore {
+        created: Mutex::new(Some(record)),
+        ..Default::default()
+    });
+    let engine = Arc::new(FakeEngine::new(0));
+    {
+        let mut view = RunView::default();
+        view.run_id = 1;
+        view.done = 47;
+        view.total = 47;
+        view.error = Some("fatal".to_owned());
+        view.counts = Counts {
+            unverified: 3,
+            ..Default::default()
+        };
+        *engine.view.lock().unwrap() = view;
+    }
+    let mut saved = ui::logic::blank_persisted();
+    saved.seen = true;
+    saved.queue = vec![ui::logic::QueueItem {
+        url: "https://open.spotify.com/playlist/x".to_owned(),
+        id: "x".to_owned(),
+        name: "Kept".to_owned(),
+        cover: None,
+        total: 47,
+        status: ui::logic::QueueStatus::Done,
+        summary: String::new(),
+        attention: 3,
+        ready: false,
+        resumable: false,
+        preview_tracks: Vec::new(),
+    }];
+    let mut app = ui::App::test_app_with_start(
+        store,
+        Arc::new(FakeYt),
+        Arc::new(FakeSpotify),
+        engine,
+        runtime(),
+        saved,
+        Settings::default(),
+    );
+    let cookie = format!(
+        "# Netscape HTTP Cookie File\n.music.youtube.com\tTRUE\t/\tTRUE\t2147483647\tSAPISID\t{}\n",
+        "a".repeat(24)
+    );
+    app.test_set_saved_cookie_file(&cookie, "vault", PathBuf::from("cookies.txt"));
+    let ctx = egui::Context::default();
+    let texts = painted(&ctx, ui::MIN_SIZE.0 as f32, ui::MIN_SIZE.1 as f32, &mut app);
+    assert!(
+        !texts
+            .iter()
+            .any(|(text, _, _)| text.contains("47 of 47 added")),
+        "fatal rerun claimed a plain finish from a stale record: {:?}",
+        texts.iter().map(|t| &t.0).collect::<Vec<_>>()
+    );
+}

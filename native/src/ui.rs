@@ -991,6 +991,7 @@ impl App {
             &proofs,
             self.view.done,
             self.view.total,
+            self.view.error.is_some(),
         )
     }
 
@@ -1777,10 +1778,10 @@ impl App {
                     finish.clone(),
                 ) {
                     ui.add_space(4.0);
-                    let tone = match finish.as_ref().map(|claim| claim.tone) {
-                        Some(logic::FinishTone::Done) => theme::DONE,
-                        Some(logic::FinishTone::Attention) => theme::ATTENTION,
-                        None => theme::MUTED,
+                    let tone = match logic::hint_tone(finish.as_ref(), attention) {
+                        logic::HintTone::Done => theme::DONE,
+                        logic::HintTone::Attention => theme::ATTENTION,
+                        logic::HintTone::Muted => theme::MUTED,
                     };
                     ui.colored_label(tone, hint);
                 }
@@ -2424,26 +2425,6 @@ fn elide_cell(ui: &egui::Ui, text: &str, width: f32, color: Color32) -> String {
     logic::elide_to_width(text, width.max(1.0), "…", measure)
 }
 
-fn text_cell(
-    ui: &mut egui::Ui,
-    width: f32,
-    height: f32,
-    text: String,
-    color: Color32,
-    hover: &str,
-) {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
-    response.on_hover_text(hover);
-    let shown = elide_cell(ui, &text, width - 8.0, color);
-    ui.painter().with_clip_rect(rect).text(
-        rect.left_center(),
-        Align2::LEFT_CENTER,
-        shown,
-        FontId::proportional(13.5),
-        color,
-    );
-}
-
 fn number_cell(ui: &mut egui::Ui, width: f32, height: f32, text: String, color: Color32) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
     ui.painter().text(
@@ -2922,6 +2903,11 @@ impl App {
 }
 
 impl App {
+    #[cfg(test)]
+    pub fn test_hint_colors() -> (Color32, Color32, Color32) {
+        (theme::MUTED, theme::DONE, theme::ATTENTION)
+    }
+
     #[cfg(test)]
     pub fn test_queue_len(&self) -> usize {
         self.queue.len()
