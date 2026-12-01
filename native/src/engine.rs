@@ -12,6 +12,9 @@ const SEARCH_BATCH: usize = 25;
 const SEARCH_WORKERS: usize = 8;
 const SOFT_SEARCH_MAX: usize = 8;
 
+/// Named state returned when a start arrives while a transfer is already live.
+pub const ALREADY_RUNNING: &str = "already running";
+
 type Decider = fn(&Track, &[Candidate]) -> Decision;
 
 #[derive(Clone)]
@@ -104,15 +107,20 @@ impl Engine {
         self.cancel.store(true, Ordering::SeqCst);
     }
 
-    fn reset_cancel(&self, run_id: u64) {
+    fn claim_start(&self, request: &Request) -> Result<u64> {
+        let run_id = self.next_run.fetch_add(1, Ordering::SeqCst) + 1;
         let mut st = self.lock();
+        if st.view.live {
+            return Err(AppError::new(ErrKind::User, ALREADY_RUNNING));
+        }
         st.active_run = run_id;
         st.view.live = true;
         st.view.run_id = run_id;
         st.view.error = None;
         st.version += 1;
-        drop(st);
+        st.last = Some(request.clone());
         self.cancel.store(false, Ordering::SeqCst);
+        Ok(run_id)
     }
 
     fn set_error(&self, msg: impl Into<String>) {
@@ -977,18 +985,12 @@ impl TransferControl for Engine {
                 "the transfer needs a Tokio runtime, but none is running on this thread",
             )
         })?;
-        self.request_cancel();
-        let run_id = self.next_run.fetch_add(1, Ordering::SeqCst) + 1;
-        self.reset_cancel(run_id);
         let request = Request {
             url,
             title,
             privacy,
         };
-        {
-            let mut st = self.lock();
-            st.last = Some(request.clone());
-        }
+        let run_id = self.claim_start(&request)?;
         handle.spawn(async move { engine.run(request, run_id).await });
         Ok(run_id)
     }
