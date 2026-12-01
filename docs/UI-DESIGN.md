@@ -61,11 +61,17 @@ Contrast computed with the WCAG relative-luminance formula against the token eac
 | `FAINT` | 3.67 | 3.89 | **not body text**; 1.4.3 fails below 4.5 |
 | `LINE` | 1.19 | 1.26 | **not a border**; 1.4.11 needs 3:1 |
 | accent | 8.88 | 9.44 | primary and focus |
+| `INK` **on accent** | 1.66 | — | **never text on the accent fill** |
+| `CANVAS` **on accent** | 8.88 | 9.44 | the only readable text colour on a primary button |
 | `FAILED` | 5.53 | 5.87 | errors |
 | `DONE` | 8.25 | 8.77 | success |
 
 Consequence: `LINE` alone cannot carry a control. Every input pairs a filled surface with a
-border that turns accent on focus, and every primary action pairs accent fill with ink text.
+border that turns accent on focus. A primary action pairs the accent fill with **canvas-dark**
+text, never ink: light text on the gold accent measures 1.66:1 and fails every threshold, while
+canvas text on the same fill measures 8.88:1. This was shipped in the first version of this
+document as "accent fill with ink text" and caught by a visual audit, which is the argument for
+measuring rather than trusting a rule of taste.
 
 ## 3. Interaction rules
 
