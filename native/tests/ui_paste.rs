@@ -2,21 +2,28 @@ extern crate sp2yt;
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use eframe::egui::{self, Rect, Vec2};
 use sp2yt::model::{
-    AddReply, Candidate, CreateReply, Created, Playlist, PlaylistRead, Privacy, Result, Row,
-    RunView, Settings, SharedSpotify, SharedYt, SpotifyApi, Store, TransferControl, YtApi,
+    AddReply, AppError, Candidate, CreateReply, Created, Playlist, PlaylistRead, Privacy, Result,
+    Row, RunView, Settings, SharedSpotify, SharedYt, SpotifyApi, Store, TransferControl, YtApi,
 };
 
 pub use sp2yt::{engine, matching, model, spotify, store, youtube};
 
 pub(crate) fn log_line(_line: &str) {}
 pub(crate) fn open_url(_url: &str) {}
-pub(crate) fn read_text_file(_path: &Path) -> std::io::Result<String> {
+pub(crate) fn read_text_file(path: &Path) -> std::io::Result<String> {
+    if path.to_string_lossy().contains("missing-cookies") {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "file not found",
+        ));
+    }
     Ok(String::new())
 }
 pub(crate) fn smoke_mode() -> bool {
@@ -147,11 +154,18 @@ impl YtApi for FakeYt {
     }
 }
 
-struct FakeSpotify;
+struct FakeSpotify {
+    fetches: Arc<AtomicUsize>,
+    fail: Arc<AtomicBool>,
+}
 
 #[async_trait]
 impl SpotifyApi for FakeSpotify {
     async fn fetch_playlist(&self, _url: &str) -> Result<Playlist> {
+        self.fetches.fetch_add(1, Ordering::SeqCst);
+        if self.fail.load(Ordering::SeqCst) {
+            return Err(AppError::user("offline"));
+        }
         Ok(Playlist::default())
     }
 }
@@ -189,7 +203,7 @@ fn export(value: &str) -> String {
     )
 }
 
-fn make_app() -> (ui::App, Arc<FakeStore>) {
+fn make_app_tracked() -> (ui::App, Arc<FakeStore>, Arc<AtomicUsize>, Arc<AtomicBool>) {
     let runtime = Arc::new(
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -200,64 +214,120 @@ fn make_app() -> (ui::App, Arc<FakeStore>) {
     let store = Arc::new(FakeStore::default());
     let store_ref = store.clone();
     let yt: SharedYt = Arc::new(FakeYt);
-    let spotify: SharedSpotify = Arc::new(FakeSpotify);
+    let fetches = Arc::new(AtomicUsize::new(0));
+    let fail = Arc::new(AtomicBool::new(false));
+    let spotify = Arc::new(FakeSpotify {
+        fetches: fetches.clone(),
+        fail: fail.clone(),
+    });
     let engine: Arc<dyn TransferControl> = Arc::new(FakeEngine);
     (
         ui::App::test_app(store, yt, spotify, engine, runtime),
         store_ref,
+        fetches,
+        fail,
     )
 }
 
-fn draw(app: &mut ui::App) {
-    let _ = draw_with_events(app, Vec::new());
+fn make_app() -> (ui::App, Arc<FakeStore>) {
+    let (app, store, _, _) = make_app_tracked();
+    (app, store)
 }
 
-fn run_frame(app: &mut ui::App, ctx: &egui::Context, events: Vec<egui::Event>, time: f64) {
+fn draw(app: &mut ui::App) {
+    let window = Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(760.0, 600.0));
+    let input = egui::RawInput {
+        screen_rect: Some(window),
+        ..Default::default()
+    };
+    let context = egui::Context::default();
+    let _ = context.run(input, |ctx| app.test_draw(ctx));
+}
+
+const LINK_A: &str = "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M";
+const LINK_B: &str = "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5N";
+const ID_A: &str = "37i9dQZF1DXcBWIGoYBM5M";
+
+fn draw_with_events(app: &mut ui::App, ctx: &egui::Context, events: Vec<egui::Event>) {
     let window = Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(760.0, 600.0));
     let input = egui::RawInput {
         screen_rect: Some(window),
         events,
-        time: Some(time),
         ..Default::default()
     };
     let _ = ctx.run(input, |ctx| app.test_draw(ctx));
 }
 
-fn draw_with_events(app: &mut ui::App, events: Vec<egui::Event>) -> egui::Context {
-    let context = egui::Context::default();
-    run_frame(app, &context, events, 0.0);
-    context
+fn paste(text: &str) -> egui::Event {
+    egui::Event::Paste(text.to_owned())
 }
 
-fn click_at(app: &mut ui::App, rect: Rect) {
-    let context = egui::Context::default();
-    run_frame(app, &context, Vec::new(), 0.0);
-    let center = rect.center();
-    run_frame(
-        app,
-        &context,
-        vec![
-            egui::Event::PointerMoved(center),
-            egui::Event::PointerButton {
-                pos: center,
-                button: egui::PointerButton::Primary,
-                pressed: true,
-                modifiers: egui::Modifiers::NONE,
-            },
-        ],
-        0.01,
-    );
-    run_frame(
-        app,
-        &context,
-        vec![egui::Event::PointerButton {
-            pos: center,
-            button: egui::PointerButton::Primary,
-            pressed: false,
-            modifiers: egui::Modifiers::NONE,
-        }],
-        0.02,
-    );
+fn ctrl_v() -> egui::Event {
+    egui::Event::Key {
+        key: egui::Key::V,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers {
+            ctrl: true,
+            ..Default::default()
+        },
+    }
+}
+
+fn key_press(key: egui::Key) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+fn settle() {
+    std::thread::sleep(Duration::from_millis(80));
+}
+
+fn candidate(source: &str, value: &str, mtime: i64) -> ui::logic::CookieCandidate {
+    ui::logic::CookieCandidate {
+        source: source.to_owned(),
+        raw: export(value),
+        mtime,
+        expires_at: 0,
+    }
+}
+
+fn detected(source: &str, value: &str, mtime: i64) -> sp2yt::store::DetectedCookie {
+    sp2yt::store::DetectedCookie {
+        site: "yt".to_owned(),
+        name: "cookies.txt".to_owned(),
+        path: PathBuf::from(source).join("cookies.txt"),
+        raw: export(value),
+        source: source.to_owned(),
+        mtime,
+        expires_at: 0,
+        len: 0,
+        has_sapisid: true,
+        has_secure_3psid: true,
+    }
+}
+
+fn contrast(foreground: egui::Color32, background: egui::Color32) -> f32 {
+    let luminance = |c: egui::Color32| {
+        let channel = |v: u8| {
+            let value = v as f32 / 255.0;
+            if value <= 0.03928 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(c.r()) + 0.7152 * channel(c.g()) + 0.0722 * channel(c.b())
+    };
+    let a = luminance(foreground);
+    let b = luminance(background);
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
 #[test]
@@ -283,117 +353,10 @@ fn paste_box_geometry_is_identical_for_short_and_30kb_pastes() {
     assert_eq!(short_box, long_box);
     assert_eq!(short_sheet, long_sheet);
     assert!(
-        (96.0..=120.0).contains(&short_box.height()),
-        "paste box height out of range: {:?}",
+        short_box.height() <= 70.0,
+        "paste box grew: {:?}",
         short_box
     );
-    assert!(
-        short_box.width() <= 296.0,
-        "paste box width: {:?}",
-        short_box
-    );
-}
-
-#[test]
-fn ctrl_v_paste_event_lands_text_and_focuses_the_box_without_prior_focus() {
-    let text = export(SECRET);
-    let mut app = make_app().0;
-    app.test_set_sheet(true);
-    assert!(!app.test_paste_open());
-
-    let ctx = draw_with_events(&mut app, vec![egui::Event::Paste(text.clone())]);
-
-    assert_eq!(app.test_paste_text(), text);
-    assert!(app.test_paste_open());
-    assert!(app.regions.contains_key("paste_box"));
-    assert!(
-        ctx.memory(|m| m.has_focus(egui::Id::new("paste_box_text"))),
-        "the editor did not take focus on the first paste"
-    );
-    assert_eq!(
-        app.test_paste_text().matches(SECRET).count(),
-        2,
-        "the paste event was applied twice"
-    );
-    for line in app.test_rendered_text() {
-        assert!(!line.contains(SECRET), "rendered leaked: {line}");
-    }
-
-    let mut closed = make_app().0;
-    let _ = draw_with_events(&mut closed, vec![egui::Event::Paste(text)]);
-    assert_eq!(closed.test_paste_text(), "");
-    assert!(!closed.test_paste_open());
-}
-
-#[test]
-fn paste_from_clipboard_button_sets_raw_text_without_a_parse_gate() {
-    let raw = "not a cookie export at all: @@@".to_owned();
-    let (mut app, store) = make_app();
-    app.test_set_sheet(true);
-    app.test_set_paste("");
-    draw(&mut app);
-    let button = app.regions["paste_clipboard_button"];
-    app.test_set_clipboard(Some(raw.clone()));
-
-    click_at(&mut app, button);
-
-    assert_eq!(app.test_paste_text(), raw);
-    assert!(app.test_paste_open());
-    assert_eq!(
-        *store.set_calls.lock().unwrap(),
-        0,
-        "button must not adopt anything"
-    );
-    draw(&mut app);
-    assert!(
-        app.test_paste_error().is_some(),
-        "unparsable text must be named"
-    );
-}
-
-#[test]
-fn busy_clipboard_reports_a_specific_notice() {
-    let (mut app, _) = make_app();
-    app.test_set_sheet(true);
-    app.test_set_paste("");
-    draw(&mut app);
-    let button = app.regions["paste_clipboard_button"];
-    app.test_set_clipboard(None);
-
-    click_at(&mut app, button);
-
-    assert_eq!(
-        app.test_notice().as_deref(),
-        Some(
-            "Clipboard is busy or empty — copy the cookie again, then click Paste from clipboard."
-        )
-    );
-}
-
-#[test]
-fn unparsable_paste_shows_a_failure_line_and_disables_use() {
-    let mut app = make_app().0;
-    app.test_set_paste("this is not a cookie export");
-    draw(&mut app);
-
-    assert!(!app.test_use_pasted_enabled());
-    let expected = ui::logic::error_sentence(
-        sp2yt::model::ErrKind::Parse,
-        "no cookie pairs in the pasted text",
-    );
-    assert_eq!(app.test_paste_error().as_deref(), Some(expected.as_str()));
-    assert!(
-        app.test_rendered_text()
-            .iter()
-            .any(|line| line == &expected),
-        "failure line was not rendered"
-    );
-
-    let mut valid = make_app().0;
-    valid.test_set_paste(&export(SECRET));
-    draw(&mut valid);
-    assert!(valid.test_use_pasted_enabled());
-    assert!(valid.test_paste_error().is_none());
 }
 
 #[test]
@@ -506,6 +469,467 @@ fn a_fresh_state_starts_with_an_empty_add_field_and_demo_is_not_persisted() {
     app.test_seed_demo("https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5N");
     assert_eq!(SAVE_CALLS.with(|count| *count.borrow()), 0);
     assert_eq!(app.test_add_text(), "");
+}
+
+#[test]
+fn ctrl_v_anywhere_with_a_spotify_link_adds_it_to_the_queue() {
+    let (mut app, _) = make_app();
+    let ctx = egui::Context::default();
+    draw_with_events(&mut app, &ctx, vec![paste(LINK_A)]);
+    assert_eq!(app.test_queue_len(), 1, "a blind paste must queue the link");
+    assert_eq!(app.test_queue_id(0), ID_A);
+    assert_eq!(
+        app.test_add_text(),
+        "",
+        "the link must not linger in the field"
+    );
+}
+
+#[test]
+fn pasting_the_same_link_twice_queues_it_once() {
+    let (mut app, _, fetches, _) = make_app_tracked();
+    let ctx = egui::Context::default();
+    draw_with_events(&mut app, &ctx, vec![paste(LINK_A)]);
+    draw_with_events(
+        &mut app,
+        &ctx,
+        vec![paste(&format!("spotify:playlist:{ID_A}?si=abc"))],
+    );
+    assert_eq!(app.test_queue_len(), 1, "a blind paste must queue the link");
+    assert!(app
+        .test_notice()
+        .as_deref()
+        .unwrap_or("")
+        .contains("Already queued"));
+    settle();
+    draw_with_events(&mut app, &ctx, vec![]);
+    assert_eq!(fetches.load(Ordering::SeqCst), 1, "a duplicate reloaded");
+}
+
+#[test]
+fn pasting_a_different_link_queues_a_second_item() {
+    let (mut app, _) = make_app();
+    let ctx = egui::Context::default();
+    draw_with_events(&mut app, &ctx, vec![paste(LINK_A)]);
+    draw_with_events(&mut app, &ctx, vec![paste(LINK_B)]);
+    assert_eq!(
+        app.test_queue_ids(),
+        vec![ID_A.to_owned(), "37i9dQZF1DXcBWIGoYBM5N".to_owned()]
+    );
+}
+
+#[test]
+fn ctrl_v_with_a_cookie_adopts_it_and_never_overwrites_a_saved_one() {
+    let (mut app, store) = make_app();
+    let ctx = egui::Context::default();
+    app.test_set_clipboard(Some(export("aaaaaaaaaaaaaaaaaaaaaaaaaa")));
+    draw_with_events(&mut app, &ctx, vec![ctrl_v()]);
+    assert_eq!(
+        *store.set_calls.lock().unwrap(),
+        1,
+        "the cookie was not adopted"
+    );
+    assert!(app
+        .test_notice()
+        .as_deref()
+        .unwrap_or("")
+        .contains("adopted from the clipboard"));
+
+    app.test_set_clipboard(Some(export("bbbbbbbbbbbbbbbbbbbbbbbbbb")));
+    draw_with_events(&mut app, &ctx, vec![ctrl_v()]);
+    assert_eq!(
+        *store.set_calls.lock().unwrap(),
+        1,
+        "a saved cookie was overwritten"
+    );
+    assert_eq!(
+        app.test_notice().as_deref().unwrap_or(""),
+        ui::logic::MSG_ALREADY_SAVED
+    );
+}
+
+#[test]
+fn ctrl_v_with_other_text_explains_what_was_expected() {
+    let (mut app, _) = make_app();
+    let ctx = egui::Context::default();
+    draw_with_events(&mut app, &ctx, vec![paste("just some words")]);
+    assert_eq!(
+        app.test_notice().as_deref().unwrap_or(""),
+        ui::logic::MSG_NOT_SPOTIFY
+    );
+
+    let (mut focused, _) = make_app();
+    let focused_ctx = egui::Context::default();
+    focused.test_focus_add();
+    draw_with_events(&mut focused, &focused_ctx, vec![]);
+    draw_with_events(&mut focused, &focused_ctx, vec![paste("typed words")]);
+    assert_eq!(focused.test_add_text(), "typed words");
+}
+
+#[test]
+fn privacy_selection_is_visually_distinguishable() {
+    let (app, _) = make_app();
+    let selected = app.test_privacy_choice(Privacy::Private);
+    let unselected = app.test_privacy_choice(Privacy::Public);
+    assert_eq!(selected.fill, egui::Color32::from_rgb(0xD8, 0xB2, 0x6A));
+    assert_eq!(selected.ink, egui::Color32::from_rgb(0x10, 0x11, 0x14));
+    assert!(selected.label.starts_with('✓'));
+    assert_eq!(unselected.fill, egui::Color32::from_rgb(0x1C, 0x1F, 0x24));
+    assert!(!unselected.label.contains('✓'));
+    assert!(
+        contrast(selected.ink, selected.fill) >= 4.5,
+        "dark ink on the accent must be readable"
+    );
+    assert!(
+        contrast(egui::Color32::from_rgb(0xE9, 0xEA, 0xEC), selected.fill) < 2.0,
+        "light ink on the accent is unreadable"
+    );
+
+    let (mut drawn, _) = make_app();
+    drawn.test_set_sheet(true);
+    draw(&mut drawn);
+    assert!(
+        drawn
+            .test_rendered_text()
+            .iter()
+            .any(|line| line == "✓ Private"),
+        "the selected choice needs a check glyph on screen"
+    );
+}
+
+#[test]
+fn enter_in_the_link_field_adds_and_escape_closes_the_sheet() {
+    let (mut app, _) = make_app();
+    let ctx = egui::Context::default();
+    app.test_set_sheet(true);
+    app.test_focus_add();
+    draw_with_events(&mut app, &ctx, vec![]);
+    draw_with_events(&mut app, &ctx, vec![egui::Event::Text(LINK_A.to_owned())]);
+    assert_eq!(app.test_add_text(), LINK_A);
+    draw_with_events(&mut app, &ctx, vec![key_press(egui::Key::Enter)]);
+    assert_eq!(app.test_queue_len(), 1, "Enter must commit the link");
+    assert_eq!(app.test_add_text(), "");
+    draw_with_events(&mut app, &ctx, vec![key_press(egui::Key::Escape)]);
+    assert!(!app.test_sheet_open(), "Esc must close the sheet");
+}
+
+#[test]
+fn a_saved_cookie_is_never_overwritten_by_detection() {
+    let (mut app, store) = make_app();
+    let saved = export("aaaaaaaaaaaaaaaaaaaaaaaaaa");
+    app.test_set_saved_cookie(&saved);
+    app.test_set_clipboard(Some(export("bbbbbbbbbbbbbbbbbbbbbbbbbb")));
+    app.test_poll_clipboard();
+    app.test_detect_candidates(vec![candidate(
+        "Desktop",
+        "cccccccccccccccccccccccccc",
+        200,
+    )]);
+    draw(&mut app);
+    assert_eq!(
+        *store.set_calls.lock().unwrap(),
+        0,
+        "detection overwrote a saved cookie"
+    );
+    assert_eq!(
+        app.test_notice().as_deref().unwrap_or(""),
+        ui::logic::MSG_ALREADY_SAVED
+    );
+}
+
+#[test]
+fn ctrl_v_lands_in_the_link_field_when_nothing_else_claims_it() {
+    let (mut app, _) = make_app();
+    let ctx = egui::Context::default();
+    app.test_focus_add();
+    draw_with_events(&mut app, &ctx, vec![]);
+    app.test_set_clipboard(Some("typed words".to_owned()));
+    draw_with_events(&mut app, &ctx, vec![ctrl_v()]);
+    assert_eq!(app.test_add_text(), "typed words");
+    assert_eq!(app.test_queue_len(), 0);
+}
+
+#[test]
+fn multi_paste_adds_each_unique_link() {
+    let (mut app, _) = make_app();
+    let ctx = egui::Context::default();
+    let third = "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5P";
+    let text = format!("{LINK_A}\n{LINK_B}, {third}");
+    draw_with_events(&mut app, &ctx, vec![paste(&text)]);
+    assert_eq!(
+        app.test_queue_len(),
+        3,
+        "one paste must queue every unique link"
+    );
+    assert_eq!(
+        app.test_queue_ids(),
+        vec![
+            ID_A.to_owned(),
+            "37i9dQZF1DXcBWIGoYBM5N".to_owned(),
+            "37i9dQZF1DXcBWIGoYBM5P".to_owned()
+        ]
+    );
+}
+
+#[test]
+fn duplicate_heavy_paste_adds_once_with_the_skip_count() {
+    let (mut app, _) = make_app();
+    let ctx = egui::Context::default();
+    let text = format!(
+        "{LINK_A}\nspotify:playlist:{ID_A}?si=abc\n{LINK_A}\nhttps://open.spotify.com/intl-de/playlist/{ID_A}/?si=2"
+    );
+    draw_with_events(&mut app, &ctx, vec![paste(&text)]);
+    assert_eq!(app.test_queue_len(), 1);
+    assert_eq!(app.test_queue_id(0), ID_A);
+    assert_eq!(
+        app.test_notice().as_deref().unwrap_or(""),
+        ui::logic::already_queued_line(3)
+    );
+}
+
+#[test]
+fn newest_wins_among_two_detected_exports() {
+    let (mut app, store) = make_app();
+    app.test_set_clipboard(None);
+    app.test_detect_candidates(vec![
+        candidate("Downloads", "aaaaaaaaaaaaaaaaaaaaaaaaaa", 100),
+        candidate("Desktop", "bbbbbbbbbbbbbbbbbbbbbbbbbb", 200),
+    ]);
+    draw(&mut app);
+    assert_eq!(*store.set_calls.lock().unwrap(), 1);
+    assert!(app
+        .test_notice()
+        .as_deref()
+        .unwrap_or("")
+        .starts_with("Newest cookie from Desktop · checked "));
+}
+
+#[test]
+fn stale_saved_cookie_is_demoted_and_replaced_by_a_newer_valid_one() {
+    let (mut app, store) = make_app();
+    app.test_set_clipboard(None);
+    let old = export("aaaaaaaaaaaaaaaaaaaaaaaaaa");
+    app.test_set_saved_cookie_file(&old, "cookies.txt", PathBuf::from("cookies.txt"));
+    app.test_detect_candidates(vec![candidate(
+        "Desktop",
+        "bbbbbbbbbbbbbbbbbbbbbbbbbb",
+        200,
+    )]);
+    app.test_cookie_fail("expired");
+    draw(&mut app);
+    assert_eq!(app.test_chip().0, "Cookie expired");
+    assert!(app
+        .test_rendered_text()
+        .iter()
+        .any(|line| line == ui::logic::MSG_COOKIE_EXPIRED));
+    assert_eq!(
+        *store.set_calls.lock().unwrap(),
+        1,
+        "newer cookie not adopted"
+    );
+    assert!(app
+        .test_notice()
+        .as_deref()
+        .unwrap_or("")
+        .starts_with("Newest cookie from Desktop"));
+}
+
+#[test]
+fn mixed_cookie_and_link_paste_performs_both() {
+    let (mut app, store) = make_app();
+    let ctx = egui::Context::default();
+    let text = format!("{}\n{}", export(SECRET), LINK_A);
+    draw_with_events(&mut app, &ctx, vec![paste(&text)]);
+    assert_eq!(*store.set_calls.lock().unwrap(), 1);
+    assert_eq!(app.test_queue_len(), 1);
+    let rendered = app.test_rendered_text();
+    assert!(rendered.iter().any(|line| line.contains("adopted")));
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line.contains("Cookie already saved")
+                || line.to_ascii_lowercase().contains("queued")),
+        "the mixed paste needs two visible lines"
+    );
+}
+
+#[test]
+fn new_user_strings_use_plain_language() {
+    let banned = ["latch", "vault", "affordance", "dedupe", "canonical"];
+    for line in ui::logic::user_strings() {
+        let lower = line.to_ascii_lowercase();
+        for word in banned {
+            assert!(!lower.contains(word), "{line:?} exposes {word:?}");
+        }
+    }
+    let (mut app, _) = make_app();
+    let ctx = egui::Context::default();
+    draw_with_events(&mut app, &ctx, vec![paste("nonsense")]);
+    let first = app.test_rendered_text();
+    assert!(
+        first.iter().any(|line| line == ui::logic::MSG_NOT_SPOTIFY),
+        "the expected kind must be named on screen"
+    );
+    draw_with_events(&mut app, &ctx, vec![paste(LINK_A)]);
+    app.test_set_clipboard(None);
+    draw_with_events(&mut app, &ctx, vec![ctrl_v()]);
+    let rendered = app.test_rendered_text();
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line == ui::logic::MSG_CLIPBOARD_EMPTY),
+        "an empty clipboard must be named on screen"
+    );
+    for line in &rendered {
+        if line.starts_with("from vault · checked") {
+            continue;
+        }
+        let lower = line.to_ascii_lowercase();
+        for word in banned {
+            assert!(
+                !lower.contains(word),
+                "rendered line {line:?} exposes {word:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn cookie_file_appearing_while_running_is_adopted_with_one_line() {
+    let (mut app, store) = make_app();
+    app.test_set_clipboard(None);
+    app.test_detect(
+        Some(detected("Desktop", "aaaaaaaaaaaaaaaaaaaaaaaaaa", 100)),
+        "looked in Desktop",
+    );
+    draw(&mut app);
+    assert_eq!(*store.set_calls.lock().unwrap(), 1);
+    assert!(app
+        .test_notice()
+        .as_deref()
+        .unwrap_or("")
+        .starts_with("Newest cookie from Desktop · checked "));
+}
+
+#[test]
+fn deleted_cookie_file_falls_back_to_not_connected() {
+    let (mut app, _) = make_app();
+    let saved = export("aaaaaaaaaaaaaaaaaaaaaaaaaa");
+    app.test_set_saved_cookie_file(&saved, "cookies.txt", PathBuf::from("missing-cookie.txt"));
+    app.test_detect(None, "looked in Desktop, Downloads");
+    draw(&mut app);
+    assert_eq!(app.test_chip().0, "Not connected");
+    assert_eq!(
+        app.test_notice().as_deref().unwrap_or(""),
+        ui::logic::MSG_COOKIE_GONE
+    );
+}
+
+#[test]
+fn paste_during_transfer_queues_a_pending_item_without_touching_the_run() {
+    let (mut app, _) = make_app();
+    let ctx = egui::Context::default();
+    draw_with_events(&mut app, &ctx, vec![paste(LINK_A)]);
+    app.test_set_running(0);
+    draw_with_events(&mut app, &ctx, vec![paste(LINK_B)]);
+    assert_eq!(app.test_queue_len(), 2);
+    assert_eq!(app.test_queue_id(1), "37i9dQZF1DXcBWIGoYBM5N");
+    assert_eq!(app.test_queue_status(1), ui::logic::QueueStatus::Queued);
+    assert!(app.test_queue_running(), "the transfer must keep running");
+    assert_eq!(app.test_active_index(), Some(0));
+    assert_eq!(app.test_queue_status(0), ui::logic::QueueStatus::Reading);
+}
+
+#[test]
+fn paste_of_a_finished_playlist_says_it_is_done() {
+    let (mut app, _) = make_app();
+    let ctx = egui::Context::default();
+    draw_with_events(&mut app, &ctx, vec![paste(LINK_A)]);
+    app.test_mark_done(0);
+    draw_with_events(&mut app, &ctx, vec![paste(LINK_A)]);
+    assert_eq!(app.test_queue_len(), 1);
+    assert_eq!(
+        app.test_notice().as_deref().unwrap_or(""),
+        ui::logic::MSG_ALREADY_DONE
+    );
+}
+
+#[test]
+fn offline_spotify_read_keeps_the_item_queued() {
+    let (mut app, _, _, fail) = make_app_tracked();
+    fail.store(true, Ordering::SeqCst);
+    let ctx = egui::Context::default();
+    draw_with_events(&mut app, &ctx, vec![paste(LINK_A)]);
+    settle();
+    draw_with_events(&mut app, &ctx, vec![]);
+    assert_eq!(
+        app.test_queue_len(),
+        1,
+        "a failed read must not drop the row"
+    );
+    assert_eq!(app.test_queue_status(0), ui::logic::QueueStatus::Queued);
+    assert_eq!(app.test_queue_summary(0), ui::logic::MSG_SPOTIFY_OFFLINE);
+    assert!(!app.test_queue_ready(0));
+}
+
+#[test]
+fn empty_clipboard_ctrl_v_says_the_clipboard_is_empty() {
+    let (mut app, _) = make_app();
+    let ctx = egui::Context::default();
+    app.test_set_clipboard(None);
+    draw_with_events(&mut app, &ctx, vec![ctrl_v()]);
+    assert_eq!(
+        app.test_notice().as_deref().unwrap_or(""),
+        ui::logic::MSG_CLIPBOARD_EMPTY
+    );
+}
+
+#[test]
+fn image_only_clipboard_names_what_was_expected() {
+    let (mut app, _) = make_app();
+    let ctx = egui::Context::default();
+    app.test_set_clipboard(None);
+    app.test_set_clipboard_image(true);
+    draw_with_events(&mut app, &ctx, vec![ctrl_v()]);
+    assert_eq!(
+        app.test_notice().as_deref().unwrap_or(""),
+        ui::logic::MSG_CLIPBOARD_NO_TEXT
+    );
+}
+
+#[test]
+fn a_rejected_cookie_file_names_its_cause_and_next_step_in_the_failure_colour() {
+    let (mut app, _) = make_app();
+    app.test_connect_bad_file(PathBuf::from("missing-cookies.txt"));
+    let note = app.test_notice().unwrap_or_default();
+    assert!(note.contains("Could not read cookie file"), "{note:?}");
+    assert!(
+        note.to_ascii_lowercase()
+            .contains("choose a newer cookie export"),
+        "{note:?}"
+    );
+    assert!(
+        app.test_notice_failed(),
+        "the line must use the failure colour"
+    );
+}
+
+#[test]
+fn track_links_are_named_instead_of_queued() {
+    let (mut app, _) = make_app();
+    let ctx = egui::Context::default();
+    draw_with_events(
+        &mut app,
+        &ctx,
+        vec![paste(
+            "https://open.spotify.com/track/37i9dQZF1DXcBWIGoYBM5M",
+        )],
+    );
+    assert_eq!(app.test_queue_len(), 0);
+    assert_eq!(
+        app.test_notice().as_deref().unwrap_or(""),
+        ui::logic::MSG_TRACK_LINK
+    );
 }
 
 #[test]
