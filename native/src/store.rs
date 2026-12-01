@@ -8,7 +8,7 @@ use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use unicode_normalization::UnicodeNormalization;
 use windows::core::PCWSTR;
@@ -38,6 +38,63 @@ const EMPTY_CACHE_TTL_S: i64 = 24 * 3600;
 const CACHE_CAP: i64 = 50_000;
 const LOG_CAP_BYTES: u64 = 1024 * 1024;
 const LOG_KEEP_LINES: usize = 2_000;
+pub const METRIC_LINE_MAX: usize = 120;
+
+static METRIC_LOG_PATH: OnceLock<Mutex<PathBuf>> = OnceLock::new();
+
+/// Point the file-only metric sink at a store directory.
+pub fn set_metric_log_dir(dir: &Path) {
+    let slot = METRIC_LOG_PATH.get_or_init(|| Mutex::new(PathBuf::new()));
+    let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+    *guard = dir.join("native.log");
+}
+
+#[cfg(test)]
+static METRIC_CAPTURE: Mutex<Option<Vec<String>>> = Mutex::new(None);
+
+#[cfg(test)]
+pub fn capture_metrics(on: bool) {
+    let mut guard = METRIC_CAPTURE.lock().unwrap_or_else(|e| e.into_inner());
+    *guard = if on { Some(Vec::new()) } else { None };
+}
+
+#[cfg(test)]
+pub fn captured_metrics() -> Vec<String> {
+    METRIC_CAPTURE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .unwrap_or_default()
+}
+
+/// Append a metric line to native.log only: no audit row, no DB mutex, no error to the caller.
+pub fn metric_log(line: &str) {
+    let text: String = line.chars().take(METRIC_LINE_MAX).collect();
+    #[cfg(test)]
+    if let Some(lines) = METRIC_CAPTURE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_mut()
+    {
+        lines.push(format!("metric {text}"));
+    }
+    let Some(slot) = METRIC_LOG_PATH.get() else {
+        return;
+    };
+    let guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.as_os_str().is_empty() {
+        return;
+    }
+    mirror_log(
+        &guard,
+        &format!(
+            "{} metric {}
+",
+            now(),
+            text
+        ),
+    );
+}
 
 const SCHEMA_V1: &str = "
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -633,6 +690,7 @@ impl SqliteStore {
 
     pub fn open_in(dir: &Path) -> Result<Arc<Self>> {
         fs::create_dir_all(dir).map_err(|e| AppError::unknown(format!("store directory: {e}")))?;
+        set_metric_log_dir(dir);
         let db_path = dir.join("native.db");
         let existed = db_path.exists();
         let len = if existed {

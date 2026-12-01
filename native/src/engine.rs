@@ -26,6 +26,7 @@ static PAGE_PACES: AtomicU64 = AtomicU64::new(0);
 static PAGE_COOLDOWNS: AtomicU64 = AtomicU64::new(0);
 static LAST_RETRY_AFTER: AtomicU64 = AtomicU64::new(0);
 static PAGE_BACKOFF_CAP_NS: AtomicU64 = AtomicU64::new(86_400_000_000_000);
+static METRIC_RUN_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PageReport {
@@ -82,8 +83,7 @@ impl Pace {
     }
 }
 
-/// Audit tail shows `truncate(line, 44)`; metric lines stay inside that budget.
-pub const METRIC_LINE_MAX: usize = 44;
+pub use crate::store::METRIC_LINE_MAX;
 
 /// Pure, locale-free audit line for one search page. `r=1` means Retry-After was applied.
 pub fn search_page_metric(
@@ -108,17 +108,20 @@ pub fn add_batch_metric(count: usize, elapsed_ms: u64, inline: bool) -> String {
     )
 }
 
-/// Pure completion line. `h` is the cache hit percent; `p` is PaceReport in add/search/read/backoff/retry/cooldown order.
+/// Pure completion line. `set=inst` are run-scoped instrumented counters; `pace=` is the
+/// cumulative PaceReport in add/search/read/backoff/retry/cooldown order.
 pub fn completion_metric(
     wall_ms: u64,
-    searches: u64,
-    hit_pct: u64,
-    cooldown_waits: u64,
+    pages: u64,
+    queries: u64,
+    hits: u64,
+    misses: u64,
+    cooldowns: u64,
     add_ms: u64,
     pace: &PaceReport,
 ) -> String {
     format!(
-        "done {wall_ms}ms s{searches} h{hit_pct} cd{cooldown_waits} a{add_ms}ms p{}/{}/{}/{}/{}/{}",
+        "done set=inst wall={wall_ms}ms pages={pages} q={queries} hit={hits} miss={misses} cd={cooldowns} add={add_ms}ms pace={}/{}/{}/{}/{}/{}",
         pace.adds, pace.searches, pace.reads, pace.backoffs, pace.retry_after, pace.cooldown_waits
     )
 }
@@ -161,9 +164,13 @@ pub struct Engine {
     runtime: OnceLock<tokio::runtime::Handle>,
     me: OnceLock<Weak<Engine>>,
     pace: Pace,
-    search_queries: AtomicU64,
-    search_hits: AtomicU64,
+    pages: AtomicU64,
+    queries: AtomicU64,
+    hits: AtomicU64,
+    misses: AtomicU64,
+    cooldowns: AtomicU64,
     add_ms: AtomicU64,
+    metric_run: AtomicU64,
 }
 
 impl Engine {
@@ -193,9 +200,13 @@ impl Engine {
                 backoff_ns: AtomicU64::new(pace_duration(THROTTLE_BACKOFF).as_nanos() as u64),
                 ..Pace::default()
             },
-            search_queries: AtomicU64::new(0),
-            search_hits: AtomicU64::new(0),
+            pages: AtomicU64::new(0),
+            queries: AtomicU64::new(0),
+            hits: AtomicU64::new(0),
+            misses: AtomicU64::new(0),
+            cooldowns: AtomicU64::new(0),
             add_ms: AtomicU64::new(0),
+            metric_run: AtomicU64::new(0),
         });
         let _ = engine.me.set(Arc::downgrade(&engine));
         engine
@@ -271,23 +282,21 @@ impl Engine {
     }
 
     fn metric(&self, line: String) {
-        let (event, detail) = line.split_once(' ').unwrap_or((&line, ""));
-        self.store.log(event, detail);
+        let run = self.metric_run.load(Ordering::SeqCst);
+        crate::store::metric_log(&format!("{} run={}", line, run));
     }
 
-    fn search_cache_key(query: &str) -> String {
-        format!("yt:search:{}", query.trim())
-    }
-
-    fn search_cache_hits(&self, queries: &[String]) -> usize {
-        queries
-            .iter()
-            .filter(|q| {
-                self.store
-                    .search_cache_get(&Self::search_cache_key(q))
-                    .is_some()
-            })
-            .count()
+    fn reset_metrics(&self) {
+        for counter in [
+            &self.pages,
+            &self.queries,
+            &self.hits,
+            &self.misses,
+            &self.cooldowns,
+            &self.add_ms,
+        ] {
+            counter.store(0, Ordering::SeqCst);
+        }
     }
 
     async fn await_cooldown(&self) {
@@ -867,8 +876,11 @@ impl Engine {
                     .map(|(row, stage)| variants[*row][*stage].clone())
                     .collect();
                 let query_count = queries.len();
-                let hits = self.search_cache_hits(&queries);
+                let hits_before = crate::youtube::search_cache_hits();
                 let replies = self.yt.search_batch(queries, SEARCH_WORKERS).await;
+                let hits = crate::youtube::search_cache_hits()
+                    .saturating_sub(hits_before)
+                    .min(query_count as u64) as usize;
                 for (k, (row, stage)) in chunk.iter().enumerate() {
                     let track = &tracks[*row];
                     let mut reason = None;
@@ -914,14 +926,17 @@ impl Engine {
                 }
                 let elapsed_ms = page_start.elapsed().as_millis() as u64;
                 let cooldowns = self.pace.cooldown_waits.load(Ordering::SeqCst) - cd_before;
-                self.search_queries
-                    .fetch_add(query_count as u64, Ordering::SeqCst);
-                self.search_hits.fetch_add(hits as u64, Ordering::SeqCst);
+                let misses = query_count - hits;
+                self.pages.fetch_add(1, Ordering::SeqCst);
+                self.queries.fetch_add(query_count as u64, Ordering::SeqCst);
+                self.hits.fetch_add(hits as u64, Ordering::SeqCst);
+                self.misses.fetch_add(misses as u64, Ordering::SeqCst);
+                self.cooldowns.fetch_add(cooldowns, Ordering::SeqCst);
                 self.metric(search_page_metric(
                     query_count,
                     elapsed_ms,
                     hits,
-                    query_count.saturating_sub(hits),
+                    misses,
                     cooldowns,
                     retry_after_applied,
                 ));
@@ -1507,28 +1522,12 @@ impl Engine {
     }
 
     async fn run(self: Arc<Self>, req: Request, run_id: u64) {
-        self.search_queries.store(0, Ordering::SeqCst);
-        self.search_hits.store(0, Ordering::SeqCst);
-        self.add_ms.store(0, Ordering::SeqCst);
+        self.reset_metrics();
+        let seq = METRIC_RUN_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+        self.metric_run.store(seq, Ordering::SeqCst);
         let started = Instant::now();
         let result = self.run_inner(&req, run_id).await;
         let wall_ms = started.elapsed().as_millis() as u64;
-        let pace = self.pace_report();
-        let queries = self.search_queries.load(Ordering::SeqCst);
-        let hits = self.search_hits.load(Ordering::SeqCst);
-        let hit_pct = if queries == 0 {
-            0
-        } else {
-            (hits * 100 / queries).min(100)
-        };
-        self.metric(completion_metric(
-            wall_ms,
-            pace.searches,
-            hit_pct,
-            pace.cooldown_waits,
-            self.add_ms.load(Ordering::SeqCst),
-            &pace,
-        ));
         let mut st = self.lock();
         if st.active_run == run_id {
             st.view.live = false;
@@ -1563,6 +1562,18 @@ impl Engine {
             }
             st.version += 1;
         }
+        drop(st);
+        let pace = self.pace_report();
+        self.metric(completion_metric(
+            wall_ms,
+            self.pages.load(Ordering::SeqCst),
+            self.queries.load(Ordering::SeqCst),
+            self.hits.load(Ordering::SeqCst),
+            self.misses.load(Ordering::SeqCst),
+            self.cooldowns.load(Ordering::SeqCst),
+            self.add_ms.load(Ordering::SeqCst),
+            &pace,
+        ));
     }
 
     async fn run_inner(&self, req: &Request, run_id: u64) -> Result<()> {
@@ -2029,11 +2040,16 @@ mod tests {
     struct FakeStore {
         created: Mutex<HashMap<String, Created>>,
         logs: Mutex<Vec<String>>,
+        cache_gets: AtomicUsize,
     }
 
     impl FakeStore {
         fn logs(&self) -> Vec<String> {
             self.logs.lock().unwrap().clone()
+        }
+
+        fn cache_gets(&self) -> usize {
+            self.cache_gets.load(Ordering::SeqCst)
         }
     }
 
@@ -2068,6 +2084,7 @@ mod tests {
             Ok(())
         }
         fn search_cache_get(&self, _key: &str) -> Option<Vec<Candidate>> {
+            self.cache_gets.fetch_add(1, Ordering::SeqCst);
             None
         }
         fn search_cache_put(&self, _key: &str, _c: &[Candidate]) -> Result<()> {
@@ -2533,43 +2550,76 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn metrics_emit_one_line_per_search_page_and_add_batch() {
+    async fn metrics_emit_one_file_line_per_search_page_and_add_batch() {
+        crate::store::capture_metrics(true);
         let yt = FakeYt::with(true);
         let store = Arc::new(FakeStore::default());
         let e = engine(store.clone(), yt.clone(), playlist(2));
         start(&e);
         wait_idle(&e).await;
-        let logs = store.logs();
-        let pages: Vec<&String> = logs
+        let captured = crate::store::captured_metrics();
+        crate::store::capture_metrics(false);
+        let tag = format!("run={}", e.metric_run.load(Ordering::SeqCst));
+        let pages: Vec<&String> = captured
             .iter()
-            .filter(|line| line.starts_with("page search "))
+            .filter(|line| line.starts_with("metric page search ") && line.contains(&tag))
             .collect();
-        let batches: Vec<&String> = logs
+        let batches: Vec<&String> = captured
             .iter()
-            .filter(|line| line.starts_with("add batch "))
+            .filter(|line| line.starts_with("metric add batch ") && line.contains(&tag))
             .collect();
-        assert_eq!(pages.len(), 2, "one line per search page: {logs:?}");
-        assert_eq!(batches.len(), 1, "one line per add batch: {logs:?}");
+        let done: Vec<&String> = captured
+            .iter()
+            .filter(|line| line.starts_with("metric done ") && line.contains(&tag))
+            .collect();
+        assert_eq!(
+            pages.len(),
+            2,
+            "one file line per search page: {captured:?}"
+        );
+        assert_eq!(
+            batches.len(),
+            1,
+            "one file line per add batch: {captured:?}"
+        );
+        assert_eq!(done.len(), 1, "one completion line: {captured:?}");
         assert!(
-            pages.iter().all(|line| line.starts_with("page search q=1 ")
-                && line.contains(" hit=0 miss=1 cd=0 r=0")),
+            pages
+                .iter()
+                .all(|line| line.contains("q=1 ") && line.contains(" hit=0 miss=1 cd=0 r=0")),
             "page lines carry the counters: {pages:?}"
         );
         assert!(
-            batches[0].starts_with("add batch n=2 ") && batches[0].ends_with(" inline=1"),
+            batches[0].contains("n=2 ") && batches[0].contains(" inline=1"),
             "inline add batch: {}",
             batches[0]
         );
         assert!(
-            logs.iter().any(|line| line.starts_with("done ")),
-            "one completion line: {logs:?}"
+            store.logs().is_empty(),
+            "metrics must not reach the audit log: {:?}",
+            store.logs()
         );
         assert!(
             pages
                 .iter()
                 .chain(batches.iter())
-                .all(|line| line.chars().count() <= METRIC_LINE_MAX),
-            "metric lines fit the Audit tail"
+                .chain(done.iter())
+                .all(|line| line.len() <= METRIC_LINE_MAX),
+            "metric lines fit the file budget"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn engine_makes_no_extra_search_cache_reads() {
+        let yt = FakeYt::with(true);
+        let store = Arc::new(FakeStore::default());
+        let e = engine(store.clone(), yt.clone(), playlist(2));
+        start(&e);
+        wait_idle(&e).await;
+        assert_eq!(
+            store.cache_gets(),
+            0,
+            "the client's own lookup reports cache hits; the engine must not probe"
         );
     }
 }
