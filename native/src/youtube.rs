@@ -1,6 +1,7 @@
 //! YouTube Music: cookie check, InnerTube search, create, add, read, cover.
 
 use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -12,7 +13,7 @@ use sha1::{Digest, Sha1};
 
 use crate::model::{
     AddReply, AppError, Candidate, CreateReply, ErrKind, PlaylistRead, Privacy, Result,
-    SharedStore, YtApi,
+    SharedStore, Store, YtApi,
 };
 
 const YT_KEY: &str = "AIzaSyC9XL3ZjWddXya6X74dJoCTL-WEYFDNX30";
@@ -140,7 +141,7 @@ impl Client {
 
     async fn search_once(&self, query: &str) -> Result<Vec<Candidate>> {
         let key = search_key(query);
-        if let Some(hit) = self.store.search_cache_get(&key) {
+        if let Some(hit) = search_cached(&*self.store, query) {
             return Ok(hit);
         }
         let body = json!({
@@ -803,6 +804,22 @@ fn sapisid_hash(cookie: &str) -> Result<String> {
 
 fn search_key(query: &str) -> String {
     format!("yt:search:{}", query.trim())
+}
+
+static SEARCH_CACHE_HITS: AtomicU64 = AtomicU64::new(0);
+
+/// Hits recorded by the single lookup `search_once` already performs.
+pub fn search_cache_hits() -> u64 {
+    SEARCH_CACHE_HITS.load(Ordering::Relaxed)
+}
+
+/// The one cache lookup on the search path; reports hits without a second read.
+pub fn search_cached(store: &dyn Store, query: &str) -> Option<Vec<Candidate>> {
+    let hit = store.search_cache_get(&search_key(query));
+    if hit.is_some() {
+        SEARCH_CACHE_HITS.fetch_add(1, Ordering::Relaxed);
+    }
+    hit
 }
 
 async fn batch_with<F, Fut>(
