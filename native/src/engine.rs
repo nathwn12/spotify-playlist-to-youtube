@@ -1,7 +1,9 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use unicode_normalization::UnicodeNormalization;
 
 use crate::matching::{self, Decision};
 use crate::model::*;
@@ -478,6 +480,16 @@ impl Engine {
         rec.unknown.iter().any(|(v, n)| v == id && *n > 0)
     }
 
+    fn thaw(rec: &mut Created, id: &str) {
+        if let Some(at) = rec.unknown.iter().position(|(v, _)| v == id) {
+            if rec.unknown[at].1 <= 1 {
+                rec.unknown.remove(at);
+            } else {
+                rec.unknown[at].1 -= 1;
+            }
+        }
+    }
+
     fn verdict(err: &AppError) -> bool {
         matches!(
             err.kind,
@@ -584,6 +596,158 @@ impl Engine {
             }
         }
         at == plan.len()
+    }
+
+    // A complete read can name an id the plan did not carry; accept it only
+    // when a fresh search identifies that id as this track.
+    fn identity_text(s: &str) -> String {
+        let composed: String = s.nfkc().collect();
+        composed
+            .to_lowercase()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn identity_proves(track: &Track, cand: &Candidate) -> bool {
+        if track.title.trim().is_empty()
+            || track.artist.trim().is_empty()
+            || cand.video_id.is_empty()
+            || cand.title.is_empty()
+            || cand.artist.is_empty()
+        {
+            return false;
+        }
+        let want_title = Self::identity_text(&track.title);
+        let have_title = Self::identity_text(&cand.title);
+        if want_title.is_empty() || want_title != have_title {
+            return false;
+        }
+        let want_artist = Self::identity_text(&track.artist);
+        let have_artist = Self::identity_text(&cand.artist);
+        if want_artist.is_empty() || want_artist != have_artist {
+            return false;
+        }
+        if track.duration_ms == 0 {
+            return false;
+        }
+        let Some(secs) = cand.duration_s else {
+            return false;
+        };
+        if secs == 0 {
+            return false;
+        }
+        let diff = (i64::from(secs) * 1000 - track.duration_ms as i64).abs();
+        diff <= 2_000
+    }
+
+    fn unique_proofs(mut proofs: Vec<(usize, String)>) -> Vec<(usize, String)> {
+        proofs.sort();
+        proofs.dedup();
+        let mut by_extra: HashMap<String, Vec<usize>> = HashMap::new();
+        for (slot, id) in &proofs {
+            by_extra.entry(id.clone()).or_default().push(*slot);
+        }
+        let mut by_slot: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+        for (id, slots) in by_extra {
+            if slots.len() != 1 {
+                continue;
+            }
+            by_slot.entry(slots[0]).or_default().push(id);
+        }
+        let mut out = Vec::new();
+        for (slot, mut ids) in by_slot {
+            ids.sort();
+            ids.dedup();
+            if ids.len() == 1 {
+                out.push((slot, ids.remove(0)));
+            }
+        }
+        out
+    }
+
+    async fn reconcile(
+        &self,
+        rec: &mut Created,
+        plan: &[String],
+        entries: &[String],
+    ) -> HashSet<usize> {
+        let mut settled = HashSet::new();
+        let mut available = Self::counts_by_id(entries);
+        let mut missing: Vec<usize> = Vec::new();
+        for (slot, id) in plan.iter().enumerate() {
+            match available.get_mut(id) {
+                Some(n) if *n > 0 => *n -= 1,
+                _ => {
+                    if matches!(
+                        self.slot_outcome(slot),
+                        Some(
+                            Outcome::Pending
+                                | Outcome::Matched
+                                | Outcome::Unverified
+                                | Outcome::Added
+                        )
+                    ) {
+                        missing.push(slot);
+                    }
+                }
+            }
+        }
+        if missing.is_empty() {
+            return settled;
+        }
+        let planned: HashSet<&str> = plan.iter().map(String::as_str).collect();
+        let extras: Vec<String> = entries
+            .iter()
+            .filter(|id| !planned.contains(id.as_str()))
+            .cloned()
+            .collect();
+        if extras.is_empty() {
+            return settled;
+        }
+        let pairs: Vec<(usize, Track)> = missing
+            .iter()
+            .filter_map(|&slot| {
+                let st = self.lock();
+                let row = st.row_slot.get(slot).copied().flatten()?;
+                st.rows.get(row).map(|r| (slot, r.track.clone()))
+            })
+            .collect();
+        let queries: Vec<String> = pairs
+            .iter()
+            .map(|(_, track)| {
+                matching::queries(track)
+                    .first()
+                    .cloned()
+                    .unwrap_or_default()
+            })
+            .collect();
+        let mut proofs: Vec<(usize, String)> = Vec::new();
+        for (page, chunk) in queries.chunks(SEARCH_BATCH).enumerate() {
+            self.await_cooldown().await;
+            self.paced_sleep(self.pace.search(), &self.pace.search_sleeps)
+                .await;
+            let replies = self.yt.search_batch(chunk.to_vec(), SEARCH_WORKERS).await;
+            for (k, reply) in replies.into_iter().enumerate() {
+                let Some((slot, track)) = pairs.get(page * SEARCH_BATCH + k) else {
+                    continue;
+                };
+                let Ok(cands) = reply else {
+                    continue;
+                };
+                for cand in cands {
+                    if extras.contains(&cand.video_id) && Self::identity_proves(track, &cand) {
+                        proofs.push((*slot, cand.video_id.clone()));
+                    }
+                }
+            }
+        }
+        for (slot, _) in Self::unique_proofs(proofs) {
+            Self::thaw(rec, &plan[slot]);
+            self.set_slot(slot, Outcome::Added, "");
+            settled.insert(slot);
+        }
+        settled
     }
 
     pub async fn search_rows(&self, tracks: &[Track]) -> Vec<Row> {
@@ -938,12 +1102,13 @@ impl Engine {
         entries: &[String],
         read_complete: bool,
         repaired: bool,
+        settled: &HashSet<usize>,
     ) -> Result<()> {
         let plan = self.lock().plan.clone();
         let present = Self::attribute(&plan, entries);
         for (slot, landed) in present.iter().enumerate() {
             let current = self.slot_outcome(slot);
-            if *landed {
+            if *landed || settled.contains(&slot) {
                 if !matches!(
                     current,
                     Some(
@@ -986,7 +1151,10 @@ impl Engine {
         st.view.total = st.rows.len();
         st.order_ok = Self::order_preserved(&plan, entries);
         let complete = read_complete
-            && present.iter().all(|v| *v)
+            && present
+                .iter()
+                .enumerate()
+                .all(|(slot, v)| *v || settled.contains(&slot))
             && rec.unknown.is_empty()
             && st.counts.duplicate == 0
             && st.counts.refused == 0
@@ -1118,13 +1286,31 @@ impl Engine {
         self.persist(&rec)?;
         self.publish("checking what YouTube saved", Some(&note));
         if todo.is_empty() {
-            return self.finalize(&mut rec, &entries, complete, false);
+            self.phase("checking what YouTube saved");
+            self.paced_read().await;
+            let (again, again_complete) = match self.yt.read_playlist(&rec.playlist_id).await {
+                Ok(r) => (r.entries, r.complete),
+                Err(_) => (Vec::new(), false),
+            };
+            rec.floor = rec.floor.max(again.len());
+            self.persist(&rec)?;
+            let settled = if again_complete {
+                self.reconcile(&mut rec, plan, &again).await
+            } else {
+                HashSet::new()
+            };
+            return self.finalize(&mut rec, &again, again_complete, false, &settled);
         }
         let mut entries = entries;
         let read_complete = self
             .send_slices(&mut rec, plan, &todo, &mut entries, run_id)
             .await?;
-        self.finalize(&mut rec, &entries, read_complete, false)
+        let settled = if read_complete {
+            self.reconcile(&mut rec, plan, &entries).await
+        } else {
+            HashSet::new()
+        };
+        self.finalize(&mut rec, &entries, read_complete, false, &settled)
     }
 
     async fn resume(
@@ -1179,12 +1365,20 @@ impl Engine {
                 total
             )
         };
+        let mut settled = if complete {
+            self.reconcile(rec, &plan, &entries).await
+        } else {
+            HashSet::new()
+        };
         let have = Self::counts_by_id(&entries);
         rec.unknown
             .retain(|(id, need)| have.get(id).copied().unwrap_or(0) < *need as usize);
         let present = Self::attribute(&plan, &entries);
         let mut todo = Vec::new();
         for (slot, landed) in present.iter().enumerate() {
+            if settled.contains(&slot) {
+                continue;
+            }
             if *landed && !Self::is_frozen(rec, &plan[slot]) {
                 self.set_slot(slot, Outcome::Added, "");
             } else if Self::is_frozen(rec, &plan[slot]) {
@@ -1201,13 +1395,16 @@ impl Engine {
         self.persist(rec)?;
         self.publish("checking what YouTube saved", Some(&note));
         if todo.is_empty() {
-            return self.finalize(rec, &entries, complete, !rec.complete);
+            return self.finalize(rec, &entries, complete, !rec.complete, &settled);
         }
         let mut entries = entries;
         let read_complete = self
             .send_slices(rec, &plan, &todo, &mut entries, run_id)
             .await?;
-        self.finalize(rec, &entries, read_complete, true)
+        if read_complete {
+            settled.extend(self.reconcile(rec, &plan, &entries).await);
+        }
+        self.finalize(rec, &entries, read_complete, true, &settled)
     }
 
     async fn run(self: Arc<Self>, req: Request, run_id: u64) {
@@ -1830,6 +2027,109 @@ mod tests {
                 Privacy::Private,
             )
             .unwrap()
+    }
+
+    #[test]
+    fn identity_proof_is_exact_on_version_artist_and_duration() {
+        let track = Track {
+            title: "Echoes".into(),
+            artist: "Pink Floyd".into(),
+            album: String::new(),
+            duration_ms: 180_000,
+        };
+        let cand = Candidate {
+            video_id: "x".into(),
+            title: "Echoes".into(),
+            artist: "Pink Floyd".into(),
+            album: String::new(),
+            duration_s: Some(180),
+        };
+        assert!(Engine::identity_proves(&track, &cand));
+        let mut other = cand.clone();
+        other.title = "Echoes (Remastered)".into();
+        assert!(
+            !Engine::identity_proves(&track, &other),
+            "version tags must match"
+        );
+        let mut other = cand.clone();
+        other.artist = "Pink".into();
+        assert!(
+            !Engine::identity_proves(&track, &other),
+            "artist must be equal"
+        );
+        let mut other = cand.clone();
+        other.duration_s = Some(183);
+        assert!(
+            !Engine::identity_proves(&track, &other),
+            "duration window is two seconds"
+        );
+        let mut other = cand.clone();
+        other.duration_s = None;
+        assert!(
+            !Engine::identity_proves(&track, &other),
+            "a missing candidate duration is not proof"
+        );
+        let mut other = cand.clone();
+        other.duration_s = Some(0);
+        assert!(
+            !Engine::identity_proves(&track, &other),
+            "zero is absent, not zero seconds"
+        );
+        let mut other = cand.clone();
+        other.duration_s = Some(179);
+        assert!(Engine::identity_proves(&track, &other));
+        let mut no_duration = track.clone();
+        no_duration.duration_ms = 0;
+        assert!(
+            !Engine::identity_proves(&no_duration, &cand),
+            "a missing source duration is not proof"
+        );
+        let cjk = Track {
+            title: "日本".into(),
+            ..track.clone()
+        };
+        let mut other = cand;
+        other.title = "花".into();
+        assert!(
+            !Engine::identity_proves(&cjk, &other),
+            "different titles must not match"
+        );
+    }
+
+    #[test]
+    fn identity_text_preserves_distinct_non_ascii() {
+        assert_eq!(Engine::identity_text("Café"), Engine::identity_text("Café"));
+        assert_eq!(Engine::identity_text("Ｔ"), Engine::identity_text("T"));
+        assert_ne!(
+            Engine::identity_text("Björk"),
+            Engine::identity_text("Bjork")
+        );
+        assert_ne!(Engine::identity_text("Café"), Engine::identity_text("Cafe"));
+        assert_ne!(
+            Engine::identity_text("Straße"),
+            Engine::identity_text("Strasse")
+        );
+        assert_ne!(
+            Engine::identity_text("🎵 Echoes"),
+            Engine::identity_text("Echoes")
+        );
+    }
+
+    #[test]
+    fn a_shared_extra_or_a_shared_doubt_proves_nothing() {
+        let p = |slot: usize, id: &str| (slot, id.to_string());
+        assert_eq!(
+            Engine::unique_proofs(vec![p(0, "x"), p(1, "y")]),
+            vec![p(0, "x"), p(1, "y")]
+        );
+        assert!(
+            Engine::unique_proofs(vec![p(0, "x"), p(1, "x")]).is_empty(),
+            "one extra claimable by two doubts clears neither"
+        );
+        assert!(
+            Engine::unique_proofs(vec![p(0, "x"), p(0, "y")]).is_empty(),
+            "one doubt claimable by two extras clears neither"
+        );
     }
 
     #[test]
