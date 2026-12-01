@@ -272,15 +272,55 @@ pub fn classify_spotify(input: &str) -> SpotifyLink {
     }
 }
 
+const PLAYLIST_ID_LEN: usize = 22;
+
+fn split_glued_playlist_urls(token: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = token;
+    loop {
+        let path = rest.find("playlist/").map(|pos| (pos, 9));
+        let uri = rest.find("spotify:playlist:").map(|pos| (pos, 17));
+        let (pos, marker_len) = match (path, uri) {
+            (Some(a), Some(b)) => {
+                if a.0 <= b.0 {
+                    a
+                } else {
+                    b
+                }
+            }
+            (Some(a), None) => a,
+            (None, Some(b)) => b,
+            (None, None) => break,
+        };
+        let id_start = pos + marker_len;
+        let id = &rest[id_start..];
+        let complete = id
+            .as_bytes()
+            .get(..PLAYLIST_ID_LEN)
+            .is_some_and(|bytes| bytes.iter().all(u8::is_ascii_alphanumeric));
+        let glued = id
+            .get(PLAYLIST_ID_LEN..PLAYLIST_ID_LEN + 4)
+            .is_some_and(|next| next.eq_ignore_ascii_case("http"));
+        if !complete || !glued {
+            break;
+        }
+        let boundary = id_start + PLAYLIST_ID_LEN;
+        out.push(&rest[..boundary]);
+        rest = &rest[boundary..];
+    }
+    out.push(rest);
+    out
+}
+
 /// One paste can carry several links, separated by newlines, spaces or commas.
 pub fn paste_tokens(text: &str) -> Vec<String> {
     text.split(|c: char| c.is_whitespace() || c == ',')
         .filter(|token| !token.is_empty())
-        .map(|token| {
-            token
-                .trim_matches(|c: char| c == ',' || c == '.' || c == ';')
-                .to_owned()
+        .flat_map(|token| {
+            let token = token.trim_matches(|c: char| c == ',' || c == '.' || c == ';');
+            split_glued_playlist_urls(token)
         })
+        .map(str::to_owned)
         .filter(|token| !token.is_empty())
         .collect()
 }
@@ -325,9 +365,10 @@ pub fn parse_spotify_id(input: &str) -> Option<String> {
     };
     let id: String = rest
         .chars()
+        .take(PLAYLIST_ID_LEN + 1)
         .take_while(|c| c.is_ascii_alphanumeric())
         .collect();
-    (id.len() >= 10).then_some(id)
+    (id.len() == PLAYLIST_ID_LEN).then_some(id)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1346,6 +1387,97 @@ mod tests {
             parse_spotify_id("https://open.spotify.com/playlist/short"),
             None
         );
+    }
+
+    #[test]
+    fn glued_playlist_urls_yield_two_ids() {
+        let pasted = "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5Mhttps://open.spotify.com/playlist/1ctCML7ECg03c0UlvTb0qs?si=abc123";
+        let mut queue = Vec::new();
+        let ids: Vec<String> = paste_tokens(pasted)
+            .iter()
+            .filter_map(|token| match classify_spotify(token) {
+                SpotifyLink::Playlist(id) => {
+                    enqueue(&mut queue, token, "x", 0).expect("glued link queues");
+                    Some(id)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            ids,
+            vec![
+                "37i9dQZF1DXcBWIGoYBM5M".to_owned(),
+                "1ctCML7ECg03c0UlvTb0qs".to_owned()
+            ]
+        );
+        assert_eq!(
+            queue
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<_>>(),
+            ids.iter().map(String::as_str).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn several_paste_separators_yield_every_id_in_order() {
+        let first = "37i9dQZF1DXcBWIGoYBM5M";
+        let second = "1ctCML7ECg03c0UlvTb0qs";
+        let third = "37i9dQZF1DXcBWIGoYBM5N";
+        let pasted = format!(
+            "https://open.spotify.com/playlist/{first}https://open.spotify.com/playlist/{second}?si=1\nhttps://open.spotify.com/playlist/{third}, https://open.spotify.com/playlist/{first}?si=2"
+        );
+        let mut queue = Vec::new();
+        let mut ids = Vec::new();
+        for token in paste_tokens(&pasted) {
+            let Some(id) = parse_spotify_id(&token) else {
+                continue;
+            };
+            if enqueue(&mut queue, &token, "x", 0).is_ok() {
+                ids.push(id);
+            }
+        }
+        assert_eq!(
+            ids,
+            vec![first.to_owned(), second.to_owned(), third.to_owned()]
+        );
+    }
+
+    #[test]
+    fn one_url_with_share_query_pastes_once() {
+        let link = "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M?si=abc123";
+        let tokens = paste_tokens(&format!("{link} {link}"));
+        assert_eq!(tokens, vec![link.to_owned(), link.to_owned()]);
+        let mut queue = Vec::new();
+        let added = tokens
+            .iter()
+            .filter(|token| enqueue(&mut queue, token, "x", 0).is_ok())
+            .count();
+        assert_eq!(added, 1);
+        assert_eq!(queue.len(), 1);
+        assert_eq!(queue[0].id, "37i9dQZF1DXcBWIGoYBM5M");
+    }
+
+    #[test]
+    fn other_link_kinds_keep_their_explanations() {
+        let id = "37i9dQZF1DXcBWIGoYBM5M";
+        assert_eq!(
+            classify_spotify(&format!("https://open.spotify.com/album/{id}")),
+            SpotifyLink::Album
+        );
+        assert_eq!(
+            classify_spotify(&format!("https://open.spotify.com/track/{id}")),
+            SpotifyLink::Track
+        );
+        assert_eq!(classify_spotify("just some words"), SpotifyLink::Other);
+        let (cookie, rest) = split_cookie_and_text(&format!(
+            "Cookie: SAPISID=abc; domain=youtube.com\nhttps://open.spotify.com/playlist/{id}"
+        ));
+        assert!(
+            cookie.is_some(),
+            "cookie paste must still classify as a cookie"
+        );
+        assert_eq!(parse_spotify_id(&rest).as_deref(), Some(id));
     }
 
     #[test]

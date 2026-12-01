@@ -20,6 +20,9 @@ const PAGE_SPACING: Duration = Duration::from_millis(200);
 const BACKOFF: Duration = Duration::from_secs(1);
 const BUNDLE_TTL: Duration = Duration::from_secs(600);
 const TOKEN_EARLY_MS: i64 = 120_000;
+const PLAYLIST_ID_LEN: usize = 22;
+const PLAYLIST_ID_ERROR: &str =
+    "not a spotify playlist url — a playlist id is 22 letters or digits";
 
 struct CachedToken {
     value: String,
@@ -65,14 +68,15 @@ impl SpotifyClient {
         let marker = "playlist/";
         let start = match url.find(marker) {
             Some(pos) => pos + marker.len(),
-            None => return Err(AppError::user("not a spotify playlist url")),
+            None => return Err(AppError::user(PLAYLIST_ID_ERROR)),
         };
         let id: String = url[start..]
             .chars()
+            .take(PLAYLIST_ID_LEN + 1)
             .take_while(|c| c.is_ascii_alphanumeric())
             .collect();
-        if id.is_empty() {
-            return Err(AppError::user("not a spotify playlist url"));
+        if id.len() != PLAYLIST_ID_LEN {
+            return Err(AppError::user(PLAYLIST_ID_ERROR));
         }
         Ok(id)
     }
@@ -815,11 +819,17 @@ mod tests {
                 "37i9dQZF1DXcBWIGoYBM5M",
             ),
             (
-                "open.spotify.com/embed/playlist/abc123XYZ?utm=1",
-                "abc123XYZ",
+                "open.spotify.com/embed/playlist/37i9dQZF1DXcBWIGoYBM5N?utm=1",
+                "37i9dQZF1DXcBWIGoYBM5N",
             ),
-            ("junk playlist/Ab12 embedded", "Ab12"),
-            ("playlist/abc-def", "abc"),
+            (
+                "junk playlist/37i9dQZF1DXcBWIGoYBM5P embedded",
+                "37i9dQZF1DXcBWIGoYBM5P",
+            ),
+            (
+                "playlist/37i9dQZF1DXcBWIGoYBM5Q-def",
+                "37i9dQZF1DXcBWIGoYBM5Q",
+            ),
         ];
         for (input, expected) in cases {
             assert_eq!(
@@ -840,6 +850,18 @@ mod tests {
                 Some(ErrKind::User)
             );
         }
+    }
+
+    #[test]
+    fn an_id_longer_than_22_chars_is_refused() {
+        let input = "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5Mhttps";
+        let error = SpotifyClient::extract_playlist_id(input).expect_err("27 chars is not an id");
+        assert_eq!(error.kind, ErrKind::User);
+        assert!(
+            error.msg.contains("22"),
+            "the error must name the required length: {}",
+            error.msg
+        );
     }
 
     #[test]
