@@ -310,3 +310,36 @@ fn table_columns_are_fixed_and_width_derived() {
     assert!(wide.total() <= 900.0);
     assert!(narrow.total() <= 500.0);
 }
+
+#[test]
+fn footer_sits_below_the_central_panel() {
+    let (regions, window) = run_case(ui::MIN_SIZE.0 as f32, ui::MIN_SIZE.1 as f32, false);
+    let central = regions.get("central_rect").unwrap_or_else(|| {
+        panic!(
+            "central_rect was not recorded: {:?}",
+            regions.keys().collect::<Vec<_>>()
+        )
+    });
+    let footer = regions.get("footer_rect").expect("footer_rect");
+    assert!(
+        !central.intersects(*footer) && central.max.y <= footer.min.y + 1.0,
+        "footer {:?} paints over centre {:?}",
+        footer,
+        central
+    );
+    assert!(central.max.y <= window.max.y + 1.0);
+}
+
+#[test]
+fn table_columns_fit_every_width_from_200_to_3000() {
+    for width in 200..=3000u32 {
+        let cols = ui::table_columns(width as f32);
+        assert!(
+            cols.total() <= width as f32 + 0.5,
+            "columns need {:.1}px in {}px: {:?}",
+            cols.total(),
+            width,
+            cols.widths()
+        );
+    }
+}

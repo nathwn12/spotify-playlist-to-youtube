@@ -760,6 +760,53 @@ pub fn can_transfer(connected: bool, count: usize, running: bool) -> bool {
     connected && count > 0 && !running
 }
 
+/// Elide by measured pixels, not character count: proportional glyphs are not 7px wide.
+pub fn elide_to_width<F>(text: &str, max_width: f32, ellipsis: &str, measure: F) -> String
+where
+    F: Fn(&str) -> f32,
+{
+    if measure(text) <= max_width {
+        return text.to_owned();
+    }
+    let budget = (max_width - measure(ellipsis)).max(0.0);
+    let mut end = 0;
+    for (index, ch) in text.char_indices() {
+        let candidate = index + ch.len_utf8();
+        if measure(&text[..candidate]) > budget {
+            break;
+        }
+        end = candidate;
+    }
+    let mut shown = String::from(&text[..end]);
+    shown.push_str(ellipsis);
+    shown
+}
+
+pub fn cover_initial(name: &str) -> char {
+    name.chars().next().unwrap_or('♪')
+}
+
+pub fn cover_is_ready(cover: Option<&str>, has_texture: bool) -> bool {
+    has_texture && cover.is_some_and(|url| !url.trim().is_empty())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClearQueue {
+    Disabled,
+    Confirm,
+    Clear,
+}
+
+pub fn clear_queue_decision(queue_empty: bool, running: bool, confirming: bool) -> ClearQueue {
+    if queue_empty {
+        ClearQueue::Disabled
+    } else if running && !confirming {
+        ClearQueue::Confirm
+    } else {
+        ClearQueue::Clear
+    }
+}
+
 pub fn error_sentence(kind: ErrKind, msg: &str) -> String {
     let detail = truncate(msg, 60);
     let action = match kind {
@@ -775,16 +822,78 @@ pub fn error_sentence(kind: ErrKind, msg: &str) -> String {
     format!("{}, {}", detail, action)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FinishTone {
+    Done,
+    Attention,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinishHint {
+    pub text: String,
+    pub tone: FinishTone,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RunProof {
+    pub complete: bool,
+    pub matched: usize,
+    pub needs: usize,
+}
+
+pub fn terminal_status(status: QueueStatus) -> bool {
+    matches!(
+        status,
+        QueueStatus::Done | QueueStatus::Attention | QueueStatus::Failed
+    )
+}
+
+/// Only call it finished when every row is terminal and every created run is proven complete.
+pub fn finish_hint(
+    queue_terminal: bool,
+    proofs: &[RunProof],
+    done: usize,
+    total: usize,
+) -> Option<FinishHint> {
+    if !queue_terminal || proofs.is_empty() || total == 0 || done < total {
+        return None;
+    }
+    let matched: usize = proofs.iter().map(|proof| proof.matched).sum();
+    let needs: usize = proofs.iter().map(|proof| proof.needs).sum();
+    if proofs.iter().all(|proof| proof.complete) {
+        Some(FinishHint {
+            text: format!(
+                "Finished · {} of {} added",
+                group_digits(done),
+                group_digits(total)
+            ),
+            tone: FinishTone::Done,
+        })
+    } else {
+        Some(FinishHint {
+            text: format!(
+                "Finished · {} matched · {} need a look",
+                group_digits(matched),
+                group_digits(needs)
+            ),
+            tone: FinishTone::Attention,
+        })
+    }
+}
+
 pub fn hint_for(
     connected: bool,
     queue_empty: bool,
     attention: usize,
     resumed: Option<(usize, usize)>,
+    finish: Option<FinishHint>,
 ) -> Option<String> {
     if !connected {
         Some("Connect YouTube Music to transfer".to_owned())
     } else if queue_empty {
         Some(MSG_QUEUE_HINT.to_owned())
+    } else if let Some(finish) = finish {
+        Some(finish.text)
     } else if attention > 0 {
         Some(format!("{} tracks need a look - open details", attention))
     } else {
@@ -1845,21 +1954,103 @@ mod tests {
     #[test]
     fn only_one_hint_is_shown_in_priority_order() {
         assert_eq!(
-            hint_for(false, true, 3, Some((812, 2500))).as_deref(),
+            hint_for(false, true, 3, Some((812, 2500)), None).as_deref(),
             Some("Connect YouTube Music to transfer")
         );
         assert_eq!(
-            hint_for(true, true, 3, Some((812, 2500))).as_deref(),
+            hint_for(true, true, 3, Some((812, 2500)), None).as_deref(),
             Some(MSG_QUEUE_HINT)
         );
         assert_eq!(
-            hint_for(true, false, 3, Some((812, 2500))).as_deref(),
+            hint_for(true, false, 3, Some((812, 2500)), None).as_deref(),
             Some("3 tracks need a look - open details")
         );
         assert_eq!(
-            hint_for(true, false, 0, Some((812, 2500))).as_deref(),
+            hint_for(true, false, 0, Some((812, 2500)), None).as_deref(),
             Some("resumed 812 of 2 500")
         );
-        assert_eq!(hint_for(true, false, 0, None), None);
+        assert_eq!(hint_for(true, false, 0, None, None), None);
+    }
+
+    #[test]
+    fn finish_claim_needs_terminal_rows_and_complete_proofs() {
+        let proven = [RunProof {
+            complete: true,
+            matched: 47,
+            needs: 0,
+        }];
+        assert_eq!(
+            finish_hint(true, &proven, 47, 47),
+            Some(FinishHint {
+                text: "Finished · 47 of 47 added".to_owned(),
+                tone: FinishTone::Done,
+            })
+        );
+
+        let unproven = [RunProof {
+            complete: false,
+            matched: 34,
+            needs: 13,
+        }];
+        assert_eq!(
+            finish_hint(true, &unproven, 47, 47),
+            Some(FinishHint {
+                text: "Finished · 34 matched · 13 need a look".to_owned(),
+                tone: FinishTone::Attention,
+            })
+        );
+        assert_eq!(finish_hint(false, &proven, 47, 47), None);
+        assert_eq!(finish_hint(true, &[], 47, 47), None);
+        assert_eq!(finish_hint(true, &proven, 46, 47), None);
+        assert!(!terminal_status(QueueStatus::Queued));
+        assert!(terminal_status(QueueStatus::Done));
+    }
+
+    #[test]
+    fn finished_hint_wins_over_attention() {
+        let done = FinishHint {
+            text: "Finished · 47 of 47 added".to_owned(),
+            tone: FinishTone::Done,
+        };
+        assert_eq!(
+            hint_for(true, false, 13, None, Some(done)).as_deref(),
+            Some("Finished · 47 of 47 added")
+        );
+        let unsure = FinishHint {
+            text: "Finished · 34 matched · 13 need a look".to_owned(),
+            tone: FinishTone::Attention,
+        };
+        assert_eq!(
+            hint_for(true, false, 13, None, Some(unsure)).as_deref(),
+            Some("Finished · 34 matched · 13 need a look")
+        );
+    }
+
+    #[test]
+    fn elision_is_measured_not_counted() {
+        let wide = |piece: &str| piece.chars().count() as f32 * 10.0;
+        assert_eq!(elide_to_width("WWWWWWWWWW", 95.0, "…", wide), "WWWWWWWW…");
+        assert_eq!(elide_to_width("WW", 100.0, "…", wide), "WW");
+        assert_eq!(elide_to_width("WWWWWWWWWW", 15.0, "…", wide), "…");
+    }
+
+    #[test]
+    fn clear_queue_decision_matrix() {
+        use ClearQueue::*;
+        assert_eq!(clear_queue_decision(true, false, false), Disabled);
+        assert_eq!(clear_queue_decision(true, true, true), Disabled);
+        assert_eq!(clear_queue_decision(false, true, false), Confirm);
+        assert_eq!(clear_queue_decision(false, true, true), Clear);
+        assert_eq!(clear_queue_decision(false, false, false), Clear);
+    }
+
+    #[test]
+    fn cover_guard_needs_a_url_and_a_texture() {
+        assert!(!cover_is_ready(None, true));
+        assert!(!cover_is_ready(Some("  "), true));
+        assert!(!cover_is_ready(Some("https://x/y"), false));
+        assert!(cover_is_ready(Some("https://x/y"), true));
+        assert_eq!(cover_initial(""), '♪');
+        assert_eq!(cover_initial("Kept"), 'K');
     }
 }

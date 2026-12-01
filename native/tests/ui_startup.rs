@@ -64,6 +64,7 @@ mod ui;
 #[derive(Default)]
 struct FakeStore {
     settings: Mutex<Settings>,
+    created: Mutex<Option<Created>>,
 }
 
 impl Store for FakeStore {
@@ -84,7 +85,7 @@ impl Store for FakeStore {
         Ok(())
     }
     fn created_load(&self, _id: &str) -> Option<Created> {
-        None
+        self.created.lock().unwrap().clone()
     }
     fn created_save(&self, _created: &Created) -> Result<()> {
         Ok(())
@@ -188,7 +189,11 @@ impl TransferControl for FakeEngine {
                 index,
                 outcome: sp2yt::model::Outcome::Added,
                 track: sp2yt::model::Track {
-                    title: format!("Track {index}"),
+                    title: if index == 0 {
+                        "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW".to_owned()
+                    } else {
+                        format!("Track {index}")
+                    },
                     artist: format!("Artist {index}"),
                     ..Default::default()
                 },
@@ -663,4 +668,215 @@ fn footer_counter_follows_engine_snapshot() {
         ui::DEFAULT_SIZE.1 as f32,
     );
     assert_eq!(app.test_footer_counts(), (42, 5000));
+}
+
+fn painted(
+    ctx: &egui::Context,
+    width: f32,
+    height: f32,
+    app: &mut ui::App,
+) -> Vec<(String, f32, Rect)> {
+    let input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            Vec2::new(width, height),
+        )),
+        ..Default::default()
+    };
+    let output = ctx.run(input, |ctx| app.test_draw(ctx));
+    output
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) => Some((
+                text.galley.text().to_owned(),
+                text.galley.size().x,
+                clipped.clip_rect,
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn audit_tail_is_collapsed_by_default() {
+    let ctx = egui::Context::default();
+    let mut app = fresh_app(
+        Arc::new(FakeEngine::new(0)),
+        ui::logic::blank_persisted(),
+        Settings::default(),
+    );
+    let texts = painted(&ctx, ui::MIN_SIZE.0 as f32, ui::MIN_SIZE.1 as f32, &mut app);
+    assert!(
+        texts.iter().any(|(text, _, _)| text.contains("Audit tail")),
+        "no audit disclosure: {:?}",
+        texts.iter().map(|t| &t.0).collect::<Vec<_>>()
+    );
+    assert!(
+        !texts
+            .iter()
+            .any(|(text, _, _)| text.contains("no entries yet")),
+        "audit tail is expanded by default: {:?}",
+        texts.iter().map(|t| &t.0).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn clear_queue_button_is_beside_transfer() {
+    let ctx = egui::Context::default();
+    let mut app = fresh_app(
+        Arc::new(FakeEngine::new(0)),
+        ui::logic::blank_persisted(),
+        Settings::default(),
+    );
+    let texts = painted(&ctx, 1000.0, 700.0, &mut app);
+    assert!(
+        texts
+            .iter()
+            .any(|(text, _, _)| text.contains("Clear queue")),
+        "no Clear queue control: {:?}",
+        texts.iter().map(|t| &t.0).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn long_track_text_stays_inside_its_column() {
+    let ctx = egui::Context::default();
+    let mut app = fresh_app(
+        Arc::new(FakeEngine::new(1)),
+        ui::logic::blank_persisted(),
+        Settings::default(),
+    );
+    app.test_set_sheet(false);
+    app.test_seed_queue(1);
+    app.test_set_running(0);
+    let texts = painted(&ctx, ui::MIN_SIZE.0 as f32, ui::MIN_SIZE.1 as f32, &mut app);
+    let long = texts
+        .iter()
+        .find(|(text, _, _)| text.starts_with("WWWW"))
+        .unwrap_or_else(|| {
+            panic!(
+                "long title was not painted: {:?}",
+                texts.iter().map(|t| &t.0).collect::<Vec<_>>()
+            )
+        });
+    assert!(
+        long.2.width() < 500.0,
+        "title painted in a {:.1}px clip: {:?}",
+        long.2.width(),
+        long.2
+    );
+    assert!(
+        long.1 <= long.2.width() + 1.0,
+        "title galley is {:.1}px wide in a {:.1}px column",
+        long.1,
+        long.2.width()
+    );
+}
+
+#[test]
+fn cover_tile_guards_both_panels() {
+    let mut saved = ui::logic::blank_persisted();
+    saved.seen = true;
+    saved.queue = vec![ui::logic::QueueItem {
+        url: "https://open.spotify.com/playlist/x".to_owned(),
+        id: "x".to_owned(),
+        name: "Kept".to_owned(),
+        cover: Some("https://example.invalid/cover.png".to_owned()),
+        total: 12,
+        status: ui::logic::QueueStatus::Done,
+        summary: String::new(),
+        attention: 0,
+        ready: false,
+        resumable: false,
+        preview_tracks: Vec::new(),
+    }];
+    let mut app = fresh_app(Arc::new(FakeEngine::new(0)), saved, Settings::default());
+    app.test_set_running(0);
+    let ctx = egui::Context::default();
+    let _ = painted(&ctx, ui::MIN_SIZE.0 as f32, ui::MIN_SIZE.1 as f32, &mut app);
+    assert!(
+        app.regions.contains_key("sidebar_cover_tile"),
+        "sidebar cover has no guarded tile: {:?}",
+        app.regions.keys().collect::<Vec<_>>()
+    );
+    assert!(
+        app.regions.contains_key("live_cover_tile"),
+        "live cover has no guarded tile: {:?}",
+        app.regions.keys().collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn finished_hint_names_both_match_and_unproven_counts() {
+    let record = Created {
+        spotify_id: "x".to_owned(),
+        plan: vec!["v".to_owned(); 47],
+        unknown: vec![("u".to_owned(), 1); 13],
+        floor: 47,
+        complete: false,
+        ..Default::default()
+    };
+    let store: SharedStore = Arc::new(FakeStore {
+        created: Mutex::new(Some(record)),
+        ..Default::default()
+    });
+    let engine = Arc::new(FakeEngine::new(0));
+    {
+        let mut view = RunView::default();
+        view.run_id = 1;
+        view.done = 47;
+        view.total = 47;
+        view.counts = Counts {
+            added: 34,
+            unverified: 13,
+            ..Default::default()
+        };
+        *engine.view.lock().unwrap() = view;
+    }
+    let mut saved = ui::logic::blank_persisted();
+    saved.seen = true;
+    saved.queue = vec![ui::logic::QueueItem {
+        url: "https://open.spotify.com/playlist/x".to_owned(),
+        id: "x".to_owned(),
+        name: "Kept".to_owned(),
+        cover: None,
+        total: 47,
+        status: ui::logic::QueueStatus::Done,
+        summary: String::new(),
+        attention: 13,
+        ready: false,
+        resumable: false,
+        preview_tracks: Vec::new(),
+    }];
+    let mut app = ui::App::test_app_with_start(
+        store,
+        Arc::new(FakeYt),
+        Arc::new(FakeSpotify),
+        engine,
+        runtime(),
+        saved,
+        Settings::default(),
+    );
+    let cookie = format!(
+        "# Netscape HTTP Cookie File\n.music.youtube.com\tTRUE\t/\tTRUE\t2147483647\tSAPISID\t{}\n",
+        "a".repeat(24)
+    );
+    app.test_set_saved_cookie_file(&cookie, "vault", PathBuf::from("cookies.txt"));
+    let ctx = egui::Context::default();
+    let texts = painted(&ctx, ui::MIN_SIZE.0 as f32, ui::MIN_SIZE.1 as f32, &mut app);
+    assert!(
+        texts
+            .iter()
+            .any(|(text, _, _)| text == "Finished · 34 matched · 13 need a look"),
+        "incomplete run claimed a plain finish: {:?}",
+        texts.iter().map(|t| &t.0).collect::<Vec<_>>()
+    );
+    assert!(
+        !texts
+            .iter()
+            .any(|(text, _, _)| text.contains("47 of 47 added")),
+        "incomplete run claimed completion: {:?}",
+        texts.iter().map(|t| &t.0).collect::<Vec<_>>()
+    );
 }
