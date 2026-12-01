@@ -1,11 +1,11 @@
 use std::ops::Range;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use eframe::egui::{Key, Modifiers};
+use eframe::egui::{Color32, Key, Modifiers};
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 
-use crate::model::{Counts, ErrKind, Outcome, Row, RunView};
+use crate::model::{Counts, ErrKind, Outcome, Privacy, Row, RunView};
 
 pub const FILTERS: [&str; 6] = [
     "All",
@@ -248,9 +248,74 @@ pub fn map_key(key: Key, mods: Modifiers, typing: bool) -> Option<KeyAction> {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SpotifyLink {
+    Playlist(String),
+    Album,
+    Track,
+    Other,
+}
+
+/// The reader only understands playlists. Albums and tracks are named instead
+/// of queued, so a paste never disappears without an explanation.
+pub fn classify_spotify(input: &str) -> SpotifyLink {
+    if let Some(id) = parse_spotify_id(input) {
+        return SpotifyLink::Playlist(id);
+    }
+    let lower = input.trim().to_ascii_lowercase();
+    if lower.contains("spotify.com/album/") || lower.starts_with("spotify:album:") {
+        SpotifyLink::Album
+    } else if lower.contains("spotify.com/track/") || lower.starts_with("spotify:track:") {
+        SpotifyLink::Track
+    } else {
+        SpotifyLink::Other
+    }
+}
+
+/// One paste can carry several links, separated by newlines, spaces or commas.
+pub fn paste_tokens(text: &str) -> Vec<String> {
+    text.split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|token| !token.is_empty())
+        .map(|token| {
+            token
+                .trim_matches(|c: char| c == ',' || c == '.' || c == ';')
+                .to_owned()
+        })
+        .filter(|token| !token.is_empty())
+        .collect()
+}
+
+/// Peel a cookie export away from any other text in the same paste. Only the
+/// export lines are adopted; the rest is available for queueing.
+pub fn split_cookie_and_text(text: &str) -> (Option<String>, String) {
+    let mut cookie = Vec::new();
+    let mut rest = Vec::new();
+    for line in text.lines() {
+        let lower = line.to_ascii_lowercase();
+        let export_line = lower.contains("youtube.com")
+            || lower.contains("# netscape http cookie file")
+            || lower.contains("#httponly_")
+            || lower.starts_with("cookie:")
+            || YT_AUTH_NAMES
+                .iter()
+                .any(|name| lower.contains(&format!("{name}=")));
+        if export_line {
+            cookie.push(line);
+        } else {
+            rest.push(line);
+        }
+    }
+    let export = cookie.join("\n");
+    let found = is_cookie_export(&export).then_some(export);
+    (found, rest.join("\n"))
+}
+
 pub fn parse_spotify_id(input: &str) -> Option<String> {
-    const MARKER: &str = "open.spotify.com/playlist/";
+    const MARKER: &str = "playlist/";
     let text = input.trim();
+    if !text.to_ascii_lowercase().contains("spotify") {
+        return None;
+    }
     let rest = if let Some(id) = text.strip_prefix("spotify:playlist:") {
         id
     } else if let Some(pos) = text.find(MARKER) {
@@ -657,7 +722,7 @@ pub fn hint_for(
     if !connected {
         Some("Connect YouTube Music to transfer".to_owned())
     } else if queue_empty {
-        Some("paste a link to queue a playlist".to_owned())
+        Some(MSG_QUEUE_HINT.to_owned())
     } else if attention > 0 {
         Some(format!("{} tracks need a look - open details", attention))
     } else {
@@ -946,6 +1011,121 @@ pub fn clock_label() -> String {
         (secs / 60) % 60,
         secs % 60
     )
+}
+
+// Plain-language user strings. Every line states one idea: what I did, what I
+// need, or what this is. No implementation words are exposed here.
+pub const MSG_ALREADY_SAVED: &str = "Cookie already saved";
+pub const MSG_NOT_SPOTIFY: &str = "That is not a Spotify link or a cookie";
+pub const MSG_TRACK_LINK: &str = "That is a track link — I queue playlists";
+pub const MSG_ALBUM_LINK: &str = "That is an album link — I queue playlists";
+pub const MSG_CLIPBOARD_EMPTY: &str = "Clipboard is empty";
+pub const MSG_CLIPBOARD_NO_TEXT: &str = "Copy a Spotify link or a cookie export";
+pub const MSG_QUEUE_HINT: &str = "Press Ctrl+V anywhere to add a Spotify playlist";
+pub const MSG_LINK_HINT: &str = "Paste a Spotify link, then press Enter";
+pub const MSG_FOOTER_LEGEND: &str = "Ctrl+V adds · Enter commits · Esc closes";
+pub const MSG_SPOTIFY_OFFLINE: &str = "Could not reach Spotify — will retry";
+pub const MSG_COOKIE_GONE: &str = "Cookie file is gone — choose a newer cookie file";
+pub const MSG_COOKIE_EXPIRED: &str = "Cookie expired — choose a newer cookie file";
+pub const MSG_COOKIE_REFUSED: &str = "Cookie refused — choose a newer cookie file";
+pub const MSG_ALREADY_DONE: &str = "That playlist is already done";
+
+pub fn already_queued_line(skipped: usize) -> String {
+    format!("Already queued ({skipped} skipped)")
+}
+
+pub fn queued_line(count: usize) -> String {
+    format!(
+        "Queued {count} playlist{}",
+        if count == 1 { "" } else { "s" }
+    )
+}
+
+pub fn newest_cookie_line(source: &str, checked: &str) -> String {
+    format!("Newest cookie from {source} · checked {checked}")
+}
+
+pub fn adopted_clipboard_line(checked: &str) -> String {
+    format!("adopted from the clipboard · checked {checked}")
+}
+
+/// All strings this module exposes to the screen, for the plain-language guard.
+pub fn user_strings() -> Vec<String> {
+    let mut out: Vec<String> = [
+        MSG_ALREADY_SAVED,
+        MSG_NOT_SPOTIFY,
+        MSG_TRACK_LINK,
+        MSG_ALBUM_LINK,
+        MSG_CLIPBOARD_EMPTY,
+        MSG_CLIPBOARD_NO_TEXT,
+        MSG_QUEUE_HINT,
+        MSG_LINK_HINT,
+        MSG_FOOTER_LEGEND,
+        MSG_SPOTIFY_OFFLINE,
+        MSG_COOKIE_GONE,
+        MSG_COOKIE_EXPIRED,
+        MSG_COOKIE_REFUSED,
+        MSG_ALREADY_DONE,
+    ]
+    .iter()
+    .map(|line| (*line).to_owned())
+    .collect();
+    out.push(already_queued_line(2));
+    out.push(queued_line(1));
+    out.push(newest_cookie_line("Desktop", "12:00:00"));
+    out.push(adopted_clipboard_line("12:00:00"));
+    out
+}
+
+#[derive(Clone, Debug)]
+pub struct StyleChoice {
+    pub fill: Color32,
+    pub ink: Color32,
+    pub label: String,
+}
+
+/// The selected choice carries the accent with dark ink; unselected stays a
+/// neutral filled surface. The check glyph is part of the label so it renders
+/// through the same text path in every theme.
+pub fn privacy_choice(selected: bool, privacy: Privacy, accent: [u8; 3]) -> StyleChoice {
+    let name = privacy.label();
+    if selected {
+        StyleChoice {
+            fill: Color32::from_rgb(accent[0], accent[1], accent[2]),
+            ink: Color32::from_rgb(0x10, 0x11, 0x14),
+            label: format!("✓ {name}"),
+        }
+    } else {
+        StyleChoice {
+            fill: Color32::from_rgb(0x1C, 0x1F, 0x24),
+            ink: Color32::from_rgb(0xE9, 0xEA, 0xEC),
+            label: name.to_owned(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct CookieCandidate {
+    pub source: String,
+    pub raw: String,
+    pub mtime: i64,
+    pub expires_at: i64,
+}
+
+/// Newest valid export wins, whatever folder or the clipboard supplied it.
+pub fn newest_cookie(candidates: &[CookieCandidate]) -> Option<&CookieCandidate> {
+    candidates
+        .iter()
+        .filter(|candidate| is_cookie_export(&candidate.raw))
+        .filter(|candidate| candidate.expires_at == 0 || candidate.expires_at > now_secs())
+        .max_by_key(|candidate| candidate.mtime)
+}
+
+pub fn now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -1425,7 +1605,7 @@ mod tests {
         );
         assert_eq!(
             hint_for(true, true, 3, Some((812, 2500))).as_deref(),
-            Some("paste a link to queue a playlist")
+            Some(MSG_QUEUE_HINT)
         );
         assert_eq!(
             hint_for(true, false, 3, Some((812, 2500))).as_deref(),

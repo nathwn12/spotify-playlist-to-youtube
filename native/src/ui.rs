@@ -8,14 +8,14 @@ pub(crate) mod logic;
 mod theme;
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use eframe::egui::{
-    self, Align, Align2, Button, Color32, CornerRadius, Event, FontId, Layout, RichText, Sense,
-    Stroke, StrokeKind, ViewportCommand,
+    self, Align, Align2, Button, Color32, CornerRadius, Event, FontId, Key, Layout, Rect, RichText,
+    Sense, Stroke, StrokeKind, ViewportCommand,
 };
 
 use backends::{Detected, Detection};
@@ -30,7 +30,6 @@ use crate::model::{
 };
 
 const SITE: &str = "yt";
-const PASTE_TEXT_ID: &str = "paste_box_text";
 const DESIGN_SIZE: (u32, u32) = (760, 600);
 const DEMO_URL: &str = "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M";
 
@@ -59,6 +58,16 @@ enum CookieStatus {
     Checking,
     Verified(String),
     Failed(String),
+}
+
+#[derive(Default)]
+struct LinkOutcome {
+    added: usize,
+    skipped: usize,
+    other: usize,
+    track: usize,
+    album: usize,
+    done: bool,
 }
 
 struct ErrorApp {
@@ -99,16 +108,16 @@ pub struct App {
     cookie_generation: u64,
     paste: String,
     paste_open: bool,
-    paste_focus_request: bool,
-    paste_use_enabled: bool,
-    paste_error: Option<String>,
     detected: Option<Detected>,
     pending_offer: Option<ClipboardOffer>,
     handled_hash: Option<String>,
     clipboard_last_poll: Option<Instant>,
     detection_report: Option<String>,
     cookie_summary: Option<CookieSummary>,
+    cookie_path: Option<PathBuf>,
     checked_at: Option<String>,
+    last_detection: Option<Instant>,
+    last_candidates: Vec<logic::CookieCandidate>,
     success_banner: Option<(String, Instant)>,
     cookie_expired: bool,
     undo: Option<UndoState>,
@@ -116,6 +125,7 @@ pub struct App {
     settings: Settings,
     watch_folder: String,
     notice: Option<String>,
+    notice_failed: bool,
     reset_confirm: bool,
 
     queue: Vec<QueueItem>,
@@ -130,6 +140,8 @@ pub struct App {
     run_started: Option<Instant>,
     view: RunView,
     sheet_open: bool,
+    #[cfg(test)]
+    test_image_clipboard: bool,
     window_size: (u32, u32),
     requested_size: (u32, u32),
     user_resized: bool,
@@ -259,22 +271,23 @@ pub fn run() -> eframe::Result<()> {
                 cookie_generation: 0,
                 paste: String::new(),
                 paste_open: false,
-                paste_focus_request: false,
-                paste_use_enabled: false,
-                paste_error: None,
                 detected: None,
                 pending_offer: None,
                 handled_hash: None,
                 clipboard_last_poll: None,
                 detection_report: None,
                 cookie_summary,
+                cookie_path: None,
                 checked_at: None,
+                last_detection: None,
+                last_candidates: Vec::new(),
                 success_banner: None,
                 cookie_expired: false,
                 undo: None,
                 settings: settings.clone(),
                 watch_folder: settings.watch_folder.unwrap_or_default(),
                 notice: None,
+                notice_failed: false,
                 reset_confirm: false,
                 queue: saved.queue,
                 selected: None,
@@ -288,6 +301,8 @@ pub fn run() -> eframe::Result<()> {
                 run_started: None,
                 view: RunView::default(),
                 sheet_open: saved.advanced,
+                #[cfg(test)]
+                test_image_clipboard: false,
                 window_size: restore_size,
                 requested_size: restore_size,
                 user_resized: false,
@@ -380,22 +395,23 @@ impl App {
             cookie_generation: 0,
             paste: String::new(),
             paste_open: false,
-            paste_focus_request: false,
-            paste_use_enabled: false,
-            paste_error: None,
             detected: None,
             pending_offer: None,
             handled_hash: None,
             clipboard_last_poll: None,
             detection_report: None,
             cookie_summary: None,
+            cookie_path: None,
             checked_at: None,
+            last_detection: None,
+            last_candidates: Vec::new(),
             success_banner: None,
             cookie_expired: false,
             undo: None,
             settings: Settings::default(),
             watch_folder: String::new(),
             notice: None,
+            notice_failed: false,
             reset_confirm: false,
             queue: Vec::new(),
             selected: None,
@@ -409,6 +425,8 @@ impl App {
             run_started: None,
             view: RunView::default(),
             sheet_open: false,
+            #[cfg(test)]
+            test_image_clipboard: false,
             window_size: DESIGN_SIZE,
             requested_size: DESIGN_SIZE,
             user_resized: false,
@@ -476,30 +494,40 @@ impl App {
         });
     }
 
-    fn connect(&mut self, text: String, source: &str) {
-        let payload = logic::cookie_payload(&text).to_owned();
+    fn adopt_export(&mut self, raw: &str, source: &str, path: Option<PathBuf>, line: &str) {
+        let payload = logic::cookie_payload(raw).to_owned();
         if payload.is_empty() {
-            self.notice = Some("Paste cookie text or choose a cookie file".to_owned());
+            self.set_notice(logic::MSG_CLIPBOARD_NO_TEXT, false);
             return;
         }
-        if let Err(e) = self.store.vault_set(SITE, &payload, source) {
-            self.cookie_status = CookieStatus::Failed(logic::error_sentence(e.kind, &e.msg));
-            self.notice = Some(logic::error_sentence(e.kind, &e.msg));
+        let previous = (!self.cookie.is_empty()).then(|| UndoState {
+            previous_raw: self.cookie.clone(),
+            previous_source: self.cookie_source.clone(),
+        });
+        if let Err(error) = self.store.vault_set(SITE, &payload, source) {
+            self.cookie_status =
+                CookieStatus::Failed(logic::error_sentence(error.kind, &error.msg));
+            self.set_notice(logic::MSG_COOKIE_REFUSED, true);
             return;
         }
-        let summary = logic::cookie_summary(&text);
+        let summary = logic::cookie_summary(raw);
+        self.undo = previous;
         self.cookie = payload.clone();
         self.cookie_source = source.to_owned();
+        self.cookie_path = path;
         self.cookie_summary = Some(summary.clone());
         self.cookie_expired = false;
+        self.handled_hash = Some(logic::cookie_fingerprint(raw));
+        self.pending_offer = None;
         self.paste_open = false;
         self.paste.clear();
-        self.paste_error = None;
-        self.pending_offer = None;
-        self.undo = None;
-        self.notice = None;
         self.success_banner = Some((logic::connection_banner(&summary), Instant::now()));
+        self.set_notice(line, false);
         self.check_cookie(payload, source.to_owned());
+    }
+
+    fn connect(&mut self, text: String, source: &str) {
+        self.adopt_export(&text, source, None, &format!("adopted from {source}"));
     }
 
     fn connect_file(&mut self, path: &Path) {
@@ -510,9 +538,16 @@ impl App {
                     .and_then(|n| n.to_str())
                     .unwrap_or("file")
                     .to_owned();
-                self.connect(text, &name);
+                let line = logic::newest_cookie_line(&name, &logic::clock_label());
+                self.adopt_export(&text, &name, Some(path.to_path_buf()), &line);
             }
-            Err(e) => self.notice = Some(format!("Could not read cookie file: {}", e)),
+            Err(error) => {
+                let detail = format!("Could not read cookie file: {}", error);
+                self.set_notice(
+                    logic::error_sentence(crate::model::ErrKind::Auth, &detail),
+                    true,
+                );
+            }
         }
     }
 
@@ -525,7 +560,7 @@ impl App {
         self.success_banner = None;
         self.cookie_expired = false;
         self.undo = None;
-        self.notice = Some("Cookie removed".to_owned());
+        self.set_notice("Cookie removed", false);
     }
 
     fn connected(&self) -> bool {
@@ -566,31 +601,160 @@ impl App {
         });
     }
 
-    fn add_link(&mut self, text: &str) {
-        if logic::is_cookie_paste(text) {
-            self.paste = text.to_owned();
-            self.open_paste_box();
-            self.sheet_open = true;
-            self.add_text.clear();
-            self.add_error = None;
-            self.notice = Some("Cookie export detected - review below".to_owned());
+    fn set_notice(&mut self, text: impl Into<String>, failed: bool) {
+        self.notice = Some(text.into());
+        self.notice_failed = failed;
+    }
+
+    fn set_line(&mut self, text: String, failed: bool) {
+        if self.notice.is_none() {
+            self.set_notice(text, failed);
+        } else {
+            self.add_error = Some(text);
+        }
+    }
+
+    fn enqueue_links(&mut self, text: &str) -> LinkOutcome {
+        let mut outcome = LinkOutcome::default();
+        for token in logic::paste_tokens(text) {
+            match logic::classify_spotify(&token) {
+                logic::SpotifyLink::Playlist(id) => {
+                    if let Some(index) = self.queue.iter().position(|item| item.id == id) {
+                        outcome.skipped += 1;
+                        if self.queue[index].status == QueueStatus::Done {
+                            outcome.done = true;
+                        }
+                    } else if let Ok(index) =
+                        logic::enqueue(&mut self.queue, &token, "Reading playlist", 0)
+                    {
+                        outcome.added += 1;
+                        self.selected = Some(index);
+                        self.fetch_preview(index);
+                    } else {
+                        outcome.other += 1;
+                    }
+                }
+                logic::SpotifyLink::Album => outcome.album += 1,
+                logic::SpotifyLink::Track => outcome.track += 1,
+                logic::SpotifyLink::Other => outcome.other += 1,
+            }
+        }
+        if outcome.added > 0 {
+            self.save_state();
+        }
+        outcome
+    }
+
+    fn apply_paste(&mut self, text: &str, link_focused: bool) {
+        self.notice = None;
+        self.notice_failed = false;
+        self.add_error = None;
+        if text.trim().is_empty() {
+            self.set_notice(logic::MSG_CLIPBOARD_EMPTY, false);
             return;
         }
-        match logic::enqueue(&mut self.queue, text, "Reading playlist", 0) {
-            Ok(index) => {
-                self.selected = Some(index);
-                self.add_text.clear();
-                self.add_error = None;
-                self.save_state();
-                self.fetch_preview(index);
+        let (cookie, rest) = logic::split_cookie_and_text(text);
+        if let Some(raw) = &cookie {
+            if self.cookie.is_empty() {
+                let line = logic::adopted_clipboard_line(&logic::clock_label());
+                self.adopt_export(raw, "clipboard", None, &line);
+            } else {
+                self.set_notice(logic::MSG_ALREADY_SAVED, false);
             }
-            Err(message) => self.add_error = Some(message.to_owned()),
         }
+        let links = rest.trim();
+        if !links.is_empty() {
+            let outcome = self.enqueue_links(links);
+            if outcome.added == 0
+                && outcome.skipped == 0
+                && outcome.track == 0
+                && outcome.album == 0
+                && cookie.is_none()
+                && link_focused
+            {
+                self.add_text.push_str(&text.replace(['\r', '\n'], " "));
+                return;
+            }
+            if outcome.skipped > 0 {
+                let line = if outcome.done {
+                    logic::MSG_ALREADY_DONE.to_owned()
+                } else {
+                    logic::already_queued_line(outcome.skipped)
+                };
+                self.set_line(line, false);
+            }
+            if outcome.added > 0 {
+                self.add_text.clear();
+                self.set_line(logic::queued_line(outcome.added), false);
+            }
+            if outcome.track > 0 {
+                self.set_line(logic::MSG_TRACK_LINK.to_owned(), false);
+            }
+            if outcome.album > 0 {
+                self.set_line(logic::MSG_ALBUM_LINK.to_owned(), false);
+            }
+            if outcome.other > 0 && outcome.added == 0 && cookie.is_none() {
+                self.set_line(logic::MSG_NOT_SPOTIFY.to_owned(), false);
+            }
+            return;
+        }
+        if cookie.is_none() {
+            if link_focused {
+                self.add_text.push_str(&text.replace(['\r', '\n'], " "));
+            } else {
+                self.set_notice(logic::MSG_NOT_SPOTIFY, false);
+            }
+        }
+    }
+
+    fn handle_paste(&mut self, ctx: &egui::Context) {
+        let mut texts = Vec::new();
+        let mut ctrl_v = false;
+        ctx.input_mut(|input| {
+            input.events.retain(|event| match event {
+                Event::Paste(text) => {
+                    texts.push(text.clone());
+                    false
+                }
+                Event::Key {
+                    key: Key::V,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if modifiers.ctrl || modifiers.command || modifiers.mac_cmd => {
+                    ctrl_v = true;
+                    false
+                }
+                _ => true,
+            });
+        });
+        let link_focused = ctx.memory(|memory| memory.has_focus(egui::Id::new("add-link")));
+        #[cfg(test)]
+        let image_clipboard = self.test_image_clipboard;
+        #[cfg(not(test))]
+        let image_clipboard = false;
+        if texts.is_empty() && ctrl_v {
+            match backends::clipboard_text() {
+                Some(text) if !text.is_empty() => texts.push(text),
+                None if image_clipboard => {
+                    self.set_notice(logic::MSG_CLIPBOARD_NO_TEXT, false);
+                }
+                _ => self.set_notice(logic::MSG_CLIPBOARD_EMPTY, false),
+            }
+        }
+        for text in texts {
+            self.apply_paste(&text, link_focused);
+        }
+    }
+
+    fn add_link(&mut self, text: &str) {
+        self.apply_paste(text, false);
+        self.add_text.clear();
     }
 
     fn resume_item(&mut self, index: usize) {
         if self.queue_running {
-            self.notice = Some("Cancel the current transfer first".to_owned());
+            self.set_notice("Cancel the current transfer first", false);
             return;
         }
         self.queue[index].status = QueueStatus::Queued;
@@ -606,7 +770,7 @@ impl App {
             return;
         };
         if self.active_index == Some(selected) {
-            self.notice = Some("Cannot remove a running playlist".to_owned());
+            self.set_notice("Cannot remove a running playlist", false);
             return;
         }
         logic::remove_at(&mut self.queue, selected);
@@ -619,11 +783,11 @@ impl App {
             return;
         }
         if !self.connected() {
-            self.notice = Some("Connect YouTube Music first".to_owned());
+            self.set_notice("Connect YouTube Music first", false);
             return;
         }
         if logic::next_queued(&self.queue).is_none() {
-            self.notice = Some("Add a playlist first".to_owned());
+            self.set_notice("Add a playlist first", false);
             return;
         }
         self.queue_running = true;
@@ -641,7 +805,7 @@ impl App {
         self.engine.cancel(self.run_id);
         self.active_index = None;
         self.run_started = None;
-        self.notice = Some("Transfer cancelled, resumable".to_owned());
+        self.set_notice("Transfer cancelled, resumable", false);
         self.save_state();
     }
 
@@ -650,10 +814,10 @@ impl App {
         self.view = view.clone();
         if let Some(message) = &view.error {
             if self.notice.is_none() {
-                self.notice = Some(logic::error_sentence(
-                    crate::model::ErrKind::Unknown,
-                    message,
-                ));
+                self.set_notice(
+                    logic::error_sentence(crate::model::ErrKind::Unknown, message),
+                    true,
+                );
             }
         }
         if let Some(index) = self.active_index {
@@ -702,7 +866,7 @@ impl App {
                     }
                     Err(error) => {
                         self.queue_running = false;
-                        self.notice = Some(error.msg);
+                        self.set_notice(error.msg, true);
                     }
                 }
             } else {
@@ -715,37 +879,7 @@ impl App {
     fn poll_replies(&mut self) {
         while let Ok(reply) = self.replies.try_recv() {
             match reply.kind {
-                ReplyKind::Detected(detection) => {
-                    let now = SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .map(|d| d.as_secs())
-                        .unwrap_or(0);
-                    self.detection_report = Some(detection.searched.clone());
-                    if let Some(found) = detection.found {
-                        let expired = found.expires_at > 0 && found.expires_at <= now as i64;
-                        self.cookie_expired = expired;
-                        if expired {
-                            self.notice = Some("Cookie expired - choose a newer export".to_owned());
-                            self.detected = Some(found);
-                        } else {
-                            let raw = found.raw.clone();
-                            let source = found.source.clone();
-                            self.detected = Some(found);
-                            if let Some(offer) =
-                                logic::make_offer(self.handled_hash.as_deref(), Some(&raw), &source)
-                            {
-                                self.handled_hash = Some(offer.hash.clone());
-                                if self.cookie.is_empty() {
-                                    self.apply_offer(&offer);
-                                } else {
-                                    self.pending_offer = Some(offer);
-                                }
-                            }
-                        }
-                    } else {
-                        self.detected = None;
-                    }
-                }
+                ReplyKind::Detected(detection) => self.handle_detection(detection),
                 ReplyKind::Cookie(result) if reply.generation == self.cookie_generation => {
                     match result {
                         Ok(()) => {
@@ -761,9 +895,29 @@ impl App {
                         Err(msg) => {
                             self.success_banner = None;
                             self.cookie_status = CookieStatus::Failed(msg.clone());
-                            self.notice =
-                                Some(logic::error_sentence(crate::model::ErrKind::Auth, &msg));
-                            self.cookie_expired = msg.to_ascii_lowercase().contains("expired");
+                            let expired = msg.to_ascii_lowercase().contains("expired");
+                            self.cookie_expired = expired;
+                            let reason = if expired {
+                                logic::MSG_COOKIE_EXPIRED
+                            } else {
+                                logic::MSG_COOKIE_REFUSED
+                            };
+                            self.add_error = Some(reason.to_owned());
+                            if let Some(winner) =
+                                logic::newest_cookie(&self.last_candidates).cloned()
+                            {
+                                let line = logic::newest_cookie_line(
+                                    &winner.source,
+                                    &logic::clock_label(),
+                                );
+                                let path = (winner.source != "clipboard")
+                                    .then(|| PathBuf::from(&winner.source));
+                                self.adopt_export(&winner.raw, &winner.source, path, &line);
+                                self.cookie_status = CookieStatus::Failed(msg);
+                                self.cookie_expired = expired;
+                            } else {
+                                self.set_notice(reason, false);
+                            }
                         }
                     }
                 }
@@ -780,18 +934,17 @@ impl App {
                                 item.name = playlist.name;
                                 item.cover = playlist.cover;
                                 item.total = playlist.total;
+                                item.ready = true;
                             }
-                            Err(msg) => {
-                                item.name =
-                                    format!("Preview unavailable, {}", logic::truncate(&msg, 28));
-                                self.notice = Some(logic::error_sentence(
-                                    crate::model::ErrKind::Transient,
-                                    &msg,
-                                ));
+                            Err(_) => {
+                                item.summary = logic::MSG_SPOTIFY_OFFLINE.to_owned();
+                                item.ready = false;
+                                item.preview_tracks.clear();
                             }
                         }
-                        item.ready = true;
-                        changed = true;
+                        if item.ready || !item.summary.is_empty() {
+                            changed = true;
+                        }
                     }
                     if changed {
                         self.save_state();
@@ -802,37 +955,86 @@ impl App {
         }
     }
 
-    fn apply_offer(&mut self, offer: &ClipboardOffer) {
-        match self.store.vault_set(SITE, &offer.raw, &offer.source) {
-            Ok(()) => {
-                self.undo = Some(UndoState {
-                    previous_raw: self.cookie.clone(),
-                    previous_source: self.cookie_source.clone(),
+    fn demote_gone(&mut self) {
+        let _ = self.store.vault_remove(SITE);
+        self.cookie.clear();
+        self.cookie_source.clear();
+        self.cookie_path = None;
+        self.cookie_summary = None;
+        self.cookie_status = CookieStatus::Empty;
+        self.cookie_generation += 1;
+        self.success_banner = None;
+        self.set_notice(logic::MSG_COOKIE_GONE, false);
+    }
+
+    fn handle_candidates(&mut self, mut candidates: Vec<logic::CookieCandidate>) {
+        if let Some(text) = backends::clipboard_text() {
+            if logic::is_cookie_export(&text)
+                && !candidates.iter().any(|item| item.source == "clipboard")
+            {
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+                candidates.push(logic::CookieCandidate {
+                    source: "clipboard".to_owned(),
+                    raw: text,
+                    mtime: now,
+                    expires_at: 0,
                 });
-                self.cookie = logic::cookie_payload(&offer.raw).to_owned();
-                self.cookie_source = offer.source.clone();
-                self.cookie_summary = Some(offer.summary.clone());
-                self.cookie_expired = false;
-                self.handled_hash = Some(offer.hash.clone());
-                self.pending_offer = None;
-                self.paste_open = false;
-                self.paste.clear();
-                self.paste_error = None;
-                self.success_banner =
-                    Some((logic::connection_banner(&offer.summary), Instant::now()));
-                self.notice = Some(if offer.source == "clipboard" {
-                    "adopted from the clipboard".to_owned()
-                } else {
-                    format!("adopted from {}", offer.source)
-                });
-                self.check_cookie(self.cookie.clone(), self.cookie_source.clone());
-            }
-            Err(e) => {
-                let sentence = logic::error_sentence(e.kind, &e.msg);
-                self.cookie_status = CookieStatus::Failed(sentence.clone());
-                self.notice = Some(sentence);
             }
         }
+        self.last_candidates = candidates.clone();
+        let stale = matches!(self.cookie_status, CookieStatus::Failed(_));
+        if let Some(winner) = logic::newest_cookie(&candidates).cloned() {
+            if self.cookie.is_empty() || stale {
+                let line = logic::newest_cookie_line(&winner.source, &logic::clock_label());
+                let path = (winner.source != "clipboard").then(|| PathBuf::from(&winner.source));
+                self.adopt_export(&winner.raw, &winner.source, path, &line);
+            } else {
+                self.set_notice(logic::MSG_ALREADY_SAVED, false);
+            }
+        } else if self
+            .cookie_path
+            .as_ref()
+            .map(|path| !path.exists())
+            .unwrap_or(false)
+        {
+            self.demote_gone();
+        }
+    }
+
+    fn handle_detection(&mut self, detection: Detection) {
+        self.detection_report = Some(detection.searched.clone());
+        let mut candidates = Vec::new();
+        if let Some(found) = detection.found {
+            let expired = found.expires_at > 0 && found.expires_at <= logic::now_secs();
+            self.cookie_expired = expired;
+            if expired {
+                self.set_notice(logic::MSG_COOKIE_EXPIRED, false);
+                self.detected = Some(found);
+            } else {
+                candidates.push(logic::CookieCandidate {
+                    source: found.source.clone(),
+                    raw: found.raw.clone(),
+                    mtime: found.mtime,
+                    expires_at: found.expires_at,
+                });
+                self.detected = Some(found);
+            }
+        } else {
+            self.detected = None;
+        }
+        self.handle_candidates(candidates);
+    }
+
+    fn apply_offer(&mut self, offer: &ClipboardOffer) {
+        let line = if offer.source == "clipboard" {
+            logic::adopted_clipboard_line(&logic::clock_label())
+        } else {
+            format!("adopted from {}", offer.source)
+        };
+        self.adopt_export(&offer.raw, &offer.source, None, &line);
     }
 
     fn dismiss_offer(&mut self) {
@@ -859,7 +1061,7 @@ impl App {
                 .store
                 .vault_set(SITE, &undo.previous_raw, &undo.previous_source)
             {
-                self.notice = Some(logic::error_sentence(e.kind, &e.msg));
+                self.set_notice(logic::error_sentence(e.kind, &e.msg), true);
                 return;
             }
             self.cookie = logic::cookie_payload(&undo.previous_raw).to_owned();
@@ -867,56 +1069,7 @@ impl App {
             self.cookie_summary = Some(logic::cookie_summary(&undo.previous_raw));
             self.check_cookie(self.cookie.clone(), self.cookie_source.clone());
         }
-        self.notice = Some("Adopt undone".to_owned());
-    }
-
-    fn open_paste_box(&mut self) {
-        self.paste_open = true;
-        self.paste_focus_request = true;
-        self.paste_error = None;
-    }
-
-    /// A Ctrl+V must land even before any widget has focus. The event is
-    /// consumed here so a focused TextEdit cannot insert the same text twice.
-    fn handle_paste_events(&mut self, ctx: &egui::Context) {
-        if !self.sheet_open {
-            return;
-        }
-        let mut pasted = None;
-        ctx.input(|input| {
-            for event in &input.events {
-                if let Event::Paste(text) = event {
-                    pasted = Some(text.clone());
-                }
-            }
-        });
-        if let Some(text) = pasted {
-            ctx.input_mut(|input| {
-                input
-                    .events
-                    .retain(|event| !matches!(event, Event::Paste(_)));
-            });
-            self.paste = text;
-            self.open_paste_box();
-            ctx.request_repaint();
-        }
-    }
-
-    fn paste_from_clipboard(&mut self, ctx: &egui::Context) {
-        match backends::clipboard_text() {
-            Some(text) => {
-                self.paste = text;
-                self.open_paste_box();
-                self.notice = None;
-            }
-            None => {
-                self.notice = Some(
-                    "Clipboard is busy or empty — copy the cookie again, then click Paste from clipboard."
-                        .to_owned(),
-                );
-            }
-        }
-        ctx.request_repaint();
+        self.set_notice("Adopt undone", false);
     }
 
     /// At most one clipboard read every 700ms while the sheet is open.
@@ -1028,6 +1181,39 @@ impl App {
     }
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
+        let link_focused = ctx.memory(|memory| memory.has_focus(egui::Id::new("add-link")));
+        let commit = ctx.input(|input| {
+            input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    Event::Key {
+                        key: Key::Enter,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } if !modifiers.ctrl
+                        && !modifiers.command
+                        && !modifiers.mac_cmd
+                        && !modifiers.alt
+                )
+            })
+        });
+        if commit && link_focused {
+            let text = self.add_text.clone();
+            self.add_link(&text);
+            ctx.input_mut(|input| {
+                input.events.retain(|event| {
+                    !matches!(
+                        event,
+                        Event::Key {
+                            key: Key::Enter,
+                            pressed: true,
+                            ..
+                        }
+                    )
+                })
+            });
+        }
         let typing = ctx.memory(|m| m.focused().is_some());
         let mut actions = Vec::new();
         ctx.input(|input| {
@@ -1068,7 +1254,10 @@ impl App {
                 logic::KeyAction::FocusLink => self.focus_add = true,
                 logic::KeyAction::Start => self.start_queue(),
                 logic::KeyAction::Cancel => {
-                    if self.queue_running {
+                    if self.sheet_open {
+                        self.sheet_open = false;
+                        self.save_state();
+                    } else if self.queue_running {
                         self.cancel_queue();
                     } else {
                         ctx.memory_mut(|m| m.request_focus(egui::Id::NULL));
@@ -1169,7 +1358,7 @@ impl App {
                         [150.0, 32.0],
                         egui::TextEdit::singleline(&mut self.add_text)
                             .id(egui::Id::new("add-link"))
-                            .hint_text("Paste a playlist link")
+                            .hint_text(logic::MSG_LINK_HINT)
                             .margin(egui::Margin::symmetric(10, 0))
                             .vertical_align(Align::Center),
                     );
@@ -1194,11 +1383,11 @@ impl App {
                     }
                 });
                 if let Some(error) = &self.add_error {
-                    ui.add(egui::Label::new(RichText::new(error).color(theme::ATTENTION)).wrap());
+                    ui.colored_label(theme::FAINT, logic::truncate(error, 100));
                 }
                 ui.add_space(8.0);
                 if self.queue.is_empty() {
-                    ui.colored_label(theme::FAINT, "No playlists queued yet - paste a link above");
+                    ui.colored_label(theme::MUTED, logic::MSG_QUEUE_HINT);
                     return;
                 }
                 egui::ScrollArea::vertical()
@@ -1344,7 +1533,7 @@ impl App {
                             resumed,
                         ) {
                             ui.add_space(4.0);
-                            ui.colored_label(theme::FAINT, hint);
+                            ui.colored_label(theme::MUTED, hint);
                         }
                     });
             });
@@ -1359,7 +1548,7 @@ impl App {
                     .position(|item| !item.preview_tracks.is_empty())
             }) else {
                 ui.add_space(12.0);
-                ui.colored_label(theme::FAINT, "No playlists queued yet - paste a link above");
+                ui.colored_label(theme::MUTED, logic::MSG_QUEUE_HINT);
                 return;
             };
             let item = self.queue[index].clone();
@@ -1500,7 +1689,7 @@ impl App {
                     let title = ui.colored_label(theme::INK, RichText::new(title_text).strong());
                     self.region("sheet_title", title.rect);
                     if ui
-                        .add_sized([30.0, 30.0], Button::new("×").fill(theme::RAISED))
+                        .add_sized([30.0, 30.0], Button::new("×").frame(false))
                         .clicked()
                     {
                         self.sheet_open = false;
@@ -1552,85 +1741,65 @@ impl App {
                             }
                         });
                     }
-                    match &self.cookie_status {
-                        CookieStatus::Empty => {
-                            if ui
-                                .add_sized(
-                                    [296.0, theme::HIT],
-                                    Button::new("Choose cookie file").fill(theme::RAISED),
-                                )
-                                .clicked()
-                            {
-                                if let Some(path) = rfd::FileDialog::new()
-                                    .add_filter("Cookie export", &["txt"])
-                                    .pick_file()
-                                {
-                                    self.connect_file(&path);
-                                }
-                            }
-                            if ui
-                                .add_sized(
-                                    [296.0, theme::HIT],
-                                    Button::new("Paste cookie text").fill(theme::RAISED),
-                                )
-                                .clicked()
-                            {
-                                if self.paste_open {
-                                    self.paste_open = false;
-                                } else {
-                                    self.open_paste_box();
-                                }
-                            }
+                    let has_cookie = !self.cookie.is_empty();
+                    let file_label = if has_cookie {
+                        "Replace cookie file"
+                    } else {
+                        "Choose cookie file"
+                    };
+                    if ui
+                        .add_sized(
+                            [296.0, theme::HIT],
+                            Button::new(file_label).fill(theme::RAISED),
+                        )
+                        .clicked()
+                    {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("Cookie export", &["txt"])
+                            .pick_file()
+                        {
+                            self.connect_file(&path);
                         }
-                        CookieStatus::Verified(_)
-                        | CookieStatus::Checking
-                        | CookieStatus::Failed(_) => {
-                            if ui
-                                .add_sized(
-                                    [296.0, theme::HIT],
-                                    Button::new("Replace cookie").fill(theme::RAISED),
-                                )
-                                .clicked()
-                            {
-                                self.open_paste_box();
-                            }
-                            if ui
-                                .add_sized(
-                                    [296.0, theme::HIT],
-                                    Button::new("Remove cookie").fill(theme::RAISED),
-                                )
-                                .clicked()
-                            {
-                                self.disconnect();
-                            }
-                        }
+                    }
+                    if has_cookie
+                        && ui
+                            .add_sized([296.0, 30.0], Button::new("Remove").frame(false))
+                            .clicked()
+                    {
+                        self.disconnect();
+                    }
+                    if self.paste_open {
+                        self.draw_paste_box(ui);
                     }
                     if self.undo.is_some()
                         && ui
-                            .add_sized(
-                                [296.0, theme::HIT],
-                                Button::new("Undo adoption").fill(theme::RAISED),
-                            )
+                            .add_sized([296.0, 30.0], Button::new("Undo adoption").frame(false))
                             .clicked()
                     {
                         self.undo_adopt();
                     }
-                    if self.paste_open {
-                        self.draw_paste_box(ui, ctx);
-                    }
                     ui.add_space(12.0);
                     if self.cookie.is_empty() {
                         if let Some(report) = &self.detection_report {
-                            ui.colored_label(theme::MUTED, logic::truncate(report, 64));
+                            ui.colored_label(theme::FAINT, logic::truncate(report, 64));
                         }
                     }
-                    ui.colored_label(theme::MUTED, "Privacy");
+                    ui.colored_label(theme::MUTED, "Who can listen");
                     ui.horizontal(|ui| {
                         let width = 92.0;
                         for privacy in [Privacy::Private, Privacy::Unlisted, Privacy::Public] {
-                            let selected = self.settings.privacy == privacy;
-                            let button = Button::new(privacy.label()).selected(selected);
-                            if ui.add_sized([width, theme::HIT], button).clicked() {
+                            let choice = logic::privacy_choice(
+                                self.settings.privacy == privacy,
+                                privacy,
+                                self.accent,
+                            );
+                            let response = ui.add_sized(
+                                [width, theme::HIT],
+                                Button::new(RichText::new(choice.label).color(choice.ink))
+                                    .fill(choice.fill),
+                            );
+                            self.region("privacy", response.rect);
+                            if response.clicked() {
                                 self.settings.privacy = privacy;
                                 let _ = self.store.save_settings(&self.settings);
                             }
@@ -1689,10 +1858,7 @@ impl App {
                     }
                     if !self.reset_confirm {
                         if ui
-                            .add_sized(
-                                [296.0, theme::HIT],
-                                Button::new("Reset transfer").fill(theme::RAISED),
-                            )
+                            .add_sized([296.0, 32.0], Button::new("Reset transfer").frame(false))
                             .clicked()
                         {
                             self.reset_confirm = true;
@@ -1700,8 +1866,7 @@ impl App {
                     } else if ui
                         .add_sized(
                             [296.0, 32.0],
-                            Button::new("Confirm: delete queue and stop transfer")
-                                .fill(theme::RAISED),
+                            Button::new("Confirm: delete queue and stop transfer").frame(false),
                         )
                         .clicked()
                     {
@@ -1710,88 +1875,32 @@ impl App {
                         self.active_index = None;
                         self.queue.clear();
                         self.reset_confirm = false;
-                        self.notice = Some("Queue and transfer reset".to_owned());
+                        self.set_notice("Queue and transfer reset", false);
                         self.save_state();
                     }
                 });
             });
     }
 
-    fn draw_paste_box(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    /// Fixed three-row viewport: the box geometry never depends on paste length.
+    /// Only the masked summary is drawn, never the raw value.
+    fn draw_paste_box(&mut self, ui: &mut egui::Ui) {
         let width = 296.0f32.min(ui.available_width().max(1.0));
-        let height = 108.0f32;
+        let height = 66.0f32;
         let rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(width, height));
         self.region("paste_box", rect);
         ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
-
-        if self.paste_focus_request {
-            ctx.memory_mut(|m| m.request_focus(egui::Id::new(PASTE_TEXT_ID)));
-            self.paste_focus_request = false;
-        }
-        let focused = ctx.memory(|m| m.has_focus(egui::Id::new(PASTE_TEXT_ID)));
-        let border = if focused {
-            theme::accent_color(self.accent)
-        } else {
-            theme::LINE
-        };
+        let summary = logic::cookie_summary(&self.paste);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
         egui::ScrollArea::vertical()
-            .id_salt("paste_box_editor")
+            .id_salt("paste_summary")
             .max_height(height)
             .show(&mut child, |ui| {
-                ui.add(
-                    egui::TextEdit::multiline(&mut self.paste)
-                        .id(egui::Id::new(PASTE_TEXT_ID))
-                        .hint_text("Paste your cookie export here, or press Ctrl+V")
-                        .desired_width(width - 8.0)
-                        .frame(true),
-                );
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for line in summary.lines() {
+                    ui.add(egui::Label::new(RichText::new(line).color(theme::INK)).wrap());
+                }
             });
-        ui.painter().rect_stroke(
-            rect,
-            CornerRadius::same(theme::CONTROL_RADIUS),
-            Stroke::new(1.0_f32, border),
-            StrokeKind::Inside,
-        );
-
-        let summary = logic::cookie_summary(&self.paste);
-        let parsed = summary != logic::CookieSummary::default();
-        self.paste_use_enabled = parsed;
-        self.paste_error = if self.paste.trim().is_empty() || parsed {
-            None
-        } else {
-            Some(logic::error_sentence(
-                crate::model::ErrKind::Parse,
-                "no cookie pairs in the pasted text",
-            ))
-        };
-        if let Some(line) = &self.paste_error {
-            ui.colored_label(theme::FAILED, line);
-        }
-
-        let clipboard = ui.add_sized(
-            [width, theme::HIT],
-            Button::new("Paste from clipboard").fill(theme::RAISED),
-        );
-        self.region("paste_clipboard_button", clipboard.rect);
-        if clipboard.clicked() {
-            self.paste_from_clipboard(ctx);
-        }
-
-        let use_button = Button::new(
-            RichText::new("Use pasted cookie")
-                .strong()
-                .color(theme::INK),
-        )
-        .fill(theme::accent_color(self.accent))
-        .min_size(egui::vec2(width, theme::HIT));
-        let response = ui.add_enabled(parsed, use_button);
-        self.region("use_pasted", response.rect);
-        self.paste_use_enabled = response.enabled();
-        if response.clicked() {
-            let paste = self.paste.clone();
-            self.connect(paste, "paste");
-        }
     }
 
     fn footer(&mut self, ctx: &egui::Context) {
@@ -1924,6 +2033,25 @@ impl App {
                         })
                     },
                 );
+                if let (Some(primary), Some(reason)) =
+                    (self.regions.get("primary"), self.regions.get("reason"))
+                {
+                    let left = primary.right() + 8.0;
+                    let right = reason.left() - 8.0;
+                    if right > left + 120.0 {
+                        let legend = Rect::from_min_max(
+                            egui::pos2(left, reason.min.y),
+                            egui::pos2(right, reason.max.y),
+                        );
+                        ui.painter().text(
+                            legend.center(),
+                            Align2::CENTER_CENTER,
+                            logic::MSG_FOOTER_LEGEND,
+                            FontId::proportional(11.0),
+                            theme::MUTED,
+                        );
+                    }
+                }
             });
     }
 }
@@ -2253,28 +2381,8 @@ impl App {
     #[cfg(test)]
     pub fn test_set_paste(&mut self, text: &str) {
         self.paste = text.to_owned();
-        self.open_paste_box();
+        self.paste_open = true;
         self.sheet_open = true;
-    }
-
-    #[cfg(test)]
-    pub fn test_paste_text(&self) -> &str {
-        &self.paste
-    }
-
-    #[cfg(test)]
-    pub fn test_paste_open(&self) -> bool {
-        self.paste_open
-    }
-
-    #[cfg(test)]
-    pub fn test_use_pasted_enabled(&self) -> bool {
-        self.paste_use_enabled
-    }
-
-    #[cfg(test)]
-    pub fn test_paste_error(&self) -> Option<String> {
-        self.paste_error.clone()
     }
 
     #[cfg(test)]
@@ -2352,9 +2460,6 @@ impl App {
         if self.paste_open {
             out.extend(logic::cookie_summary(&self.paste).lines());
         }
-        if let Some(error) = &self.paste_error {
-            out.push(error.clone());
-        }
         if let Some(offer) = &self.pending_offer {
             out.push(logic::offer_line(&offer.summary));
         }
@@ -2374,6 +2479,9 @@ impl App {
             matches!(self.cookie_status, CookieStatus::Failed(_)),
         );
         out.push(chip.to_owned());
+        if self.sheet_open {
+            out.push(logic::privacy_choice(true, self.settings.privacy, self.accent).label);
+        }
         if let CookieStatus::Failed(msg) = &self.cookie_status {
             out.push(msg.clone());
         }
@@ -2395,8 +2503,8 @@ impl App {
                 return;
             }
         }
+        self.handle_paste(ctx);
         self.handle_keys(ctx);
-        self.handle_paste_events(ctx);
         if self.queue.is_empty() {
             self.selected = None;
         } else if self.selected.is_none() {
@@ -2404,6 +2512,21 @@ impl App {
         }
         self.poll_replies();
         self.poll_clipboard(Some(ctx), false);
+        if self
+            .last_detection
+            .map(|then| then.elapsed() >= Duration::from_secs(5))
+            .unwrap_or(true)
+        {
+            self.last_detection = Some(Instant::now());
+            let folder = self.watch_folder.clone();
+            let tx = self.reply_tx.clone();
+            self.rt.spawn(async move {
+                let _ = tx.send(Reply {
+                    generation: 0,
+                    kind: ReplyKind::Detected(backends::detect_cookie(&folder)),
+                });
+            });
+        }
         if self
             .success_banner
             .as_ref()
@@ -2451,9 +2574,112 @@ impl App {
             egui::TopBottomPanel::bottom("notice")
                 .exact_height(24.0)
                 .show(ctx, |ui| {
-                    ui.colored_label(theme::FAILED, logic::truncate(notice, 100));
+                    let tone = if self.notice_failed {
+                        theme::FAILED
+                    } else {
+                        theme::FAINT
+                    };
+                    ui.colored_label(tone, logic::truncate(notice, 100));
                 });
         }
+    }
+}
+
+impl App {
+    #[cfg(test)]
+    pub fn test_queue_len(&self) -> usize {
+        self.queue.len()
+    }
+    #[cfg(test)]
+    pub fn test_queue_id(&self, index: usize) -> &str {
+        &self.queue[index].id
+    }
+    #[cfg(test)]
+    pub fn test_queue_ids(&self) -> Vec<String> {
+        self.queue.iter().map(|item| item.id.clone()).collect()
+    }
+    #[cfg(test)]
+    pub fn test_queue_status(&self, index: usize) -> QueueStatus {
+        self.queue[index].status
+    }
+    #[cfg(test)]
+    pub fn test_queue_summary(&self, index: usize) -> &str {
+        &self.queue[index].summary
+    }
+    #[cfg(test)]
+    pub fn test_queue_ready(&self, index: usize) -> bool {
+        self.queue[index].ready
+    }
+    #[cfg(test)]
+    pub fn test_queue_running(&self) -> bool {
+        self.queue_running
+    }
+    #[cfg(test)]
+    pub fn test_active_index(&self) -> Option<usize> {
+        self.active_index
+    }
+    #[cfg(test)]
+    pub fn test_sheet_open(&self) -> bool {
+        self.sheet_open
+    }
+    #[cfg(test)]
+    pub fn test_focus_add(&mut self) {
+        self.focus_add = true;
+    }
+    #[cfg(test)]
+    pub fn test_mark_done(&mut self, index: usize) {
+        self.queue[index].status = QueueStatus::Done;
+    }
+    #[cfg(test)]
+    pub fn test_set_running(&mut self, index: usize) {
+        self.queue_running = true;
+        self.active_index = Some(index);
+        self.run_id = 1;
+        self.run_started = Some(Instant::now());
+        self.queue[index].status = QueueStatus::Reading;
+    }
+    #[cfg(test)]
+    pub fn test_detect_candidates(&mut self, candidates: Vec<logic::CookieCandidate>) {
+        self.handle_candidates(candidates);
+    }
+    #[cfg(test)]
+    pub fn test_detect(&mut self, found: Option<backends::Detected>, searched: &str) {
+        self.handle_detection(Detection {
+            found,
+            searched: searched.to_owned(),
+        });
+    }
+    #[cfg(test)]
+    pub fn test_cookie_fail(&self, msg: &str) {
+        let _ = self.reply_tx.send(Reply {
+            generation: self.cookie_generation,
+            kind: ReplyKind::Cookie(Err(msg.to_owned())),
+        });
+    }
+    #[cfg(test)]
+    pub fn test_set_saved_cookie_file(&mut self, raw: &str, source: &str, path: PathBuf) {
+        self.cookie = logic::cookie_payload(raw).to_owned();
+        self.cookie_source = source.to_owned();
+        self.cookie_summary = Some(logic::cookie_summary(raw));
+        self.cookie_status = CookieStatus::Verified(source.to_owned());
+        self.checked_at = Some(logic::clock_label());
+        self.cookie_path = Some(path);
+    }
+    #[cfg(test)]
+    pub fn test_connect_bad_file(&mut self, path: PathBuf) {
+        self.connect_file(&path);
+    }
+    #[cfg(test)]
+    pub fn test_set_clipboard_image(&mut self, on: bool) {
+        self.test_image_clipboard = on;
+    }
+    #[cfg(test)]
+    pub fn test_privacy_choice(&self, privacy: Privacy) -> logic::StyleChoice {
+        logic::privacy_choice(self.settings.privacy == privacy, privacy, self.accent)
+    }
+    #[cfg(test)]
+    pub fn test_notice_failed(&self) -> bool {
+        self.notice_failed
     }
 }
 
