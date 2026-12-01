@@ -1,5 +1,6 @@
 extern crate sp2yt;
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -27,7 +28,12 @@ pub(crate) fn demo_mode() -> bool {
 pub(crate) fn load_queue() -> Option<String> {
     None
 }
-pub(crate) fn save_queue(_text: &str) -> std::io::Result<()> {
+thread_local! {
+    static SAVES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+pub(crate) fn save_queue(text: &str) -> std::io::Result<()> {
+    SAVES.with(|saves| saves.borrow_mut().push(text.to_owned()));
     Ok(())
 }
 pub(crate) fn queue_file_path() -> PathBuf {
@@ -464,10 +470,7 @@ fn five_k_queue_renders_a_bounded_window_with_live_counts() {
     let (queued, _done, total, track_total, progress) = app.test_live_numbers();
     assert_eq!(total, 5000);
     assert!(queued >= 4999, "queued count went stale: {queued}");
-    assert_eq!(
-        track_total, 5000,
-        "track count did not come from the engine"
-    );
+    assert_eq!(track_total, 12, "each card must keep its own track count");
     assert_eq!(
         progress, "17 of 5 000, 0%",
         "progress did not come from the engine: {progress}"
@@ -484,4 +487,180 @@ fn five_k_queue_renders_a_bounded_window_with_live_counts() {
         progress, "42 of 5 000, 0%",
         "progress did not update on the next frame"
     );
+}
+
+fn view_with(run_id: u64, done: usize, total: usize) -> RunView {
+    let mut view = RunView::default();
+    view.run_id = run_id;
+    view.live = true;
+    view.done = done;
+    view.total = total;
+    view
+}
+
+fn fresh_app(
+    engine: Arc<dyn TransferControl>,
+    saved: ui::logic::Persisted,
+    settings: Settings,
+) -> ui::App {
+    ui::App::test_app_with_start(
+        Arc::new(FakeStore::default()),
+        Arc::new(FakeYt),
+        Arc::new(FakeSpotify),
+        engine,
+        runtime(),
+        saved,
+        settings,
+    )
+}
+
+#[test]
+fn launch_two_does_not_reopen_settings() {
+    let default = Settings::default();
+    let first = fresh_app(
+        Arc::new(FakeEngine::new(0)),
+        ui::logic::blank_persisted(),
+        default.clone(),
+    );
+    assert!(first.test_sheet_open(), "first run must show settings");
+    let persisted = first.test_state();
+    assert!(
+        !persisted.advanced,
+        "the forced first-run panel became the saved preference: {persisted:?}"
+    );
+    let second = fresh_app(
+        Arc::new(FakeEngine::new(0)),
+        persisted.clone(),
+        default.clone(),
+    );
+    assert!(
+        !second.test_sheet_open(),
+        "launch two reopened settings after the saved closed state"
+    );
+
+    let mut opt_in = fresh_app(Arc::new(FakeEngine::new(0)), persisted, default.clone());
+    opt_in.test_set_sheet(true);
+    assert!(
+        opt_in.test_state().advanced,
+        "an explicit open was not saved as the preference"
+    );
+}
+
+#[test]
+fn legacy_persisted_json_stays_returning_user() {
+    let json = r#"{"version":1,"queue":[],"advanced":false,"width":1024,"height":720,"window_custom":false}"#;
+    let saved: ui::logic::Persisted = serde_json::from_str(json).unwrap();
+    assert!(
+        saved.seen,
+        "a pre-upgrade save was classified as a fresh install"
+    );
+    assert!(
+        !ui::initial_sheet_open(&saved, &Settings::default()),
+        "legacy JSON reopened settings"
+    );
+}
+
+#[test]
+fn first_frame_persists_seen_and_closed_advanced() {
+    SAVES.with(|saves| saves.borrow_mut().clear());
+    let ctx = egui::Context::default();
+    let mut app = fresh_app(
+        Arc::new(FakeEngine::new(0)),
+        ui::logic::blank_persisted(),
+        Settings::default(),
+    );
+    draw(
+        &mut app,
+        &ctx,
+        ui::DEFAULT_SIZE.0 as f32,
+        ui::DEFAULT_SIZE.1 as f32,
+    );
+    let saves = SAVES.with(|saves| saves.borrow().clone());
+    assert!(
+        !saves.is_empty(),
+        "the first frame wrote no persistence state"
+    );
+    let saved = saves.last().unwrap().clone();
+    assert!(
+        saved.contains("\"seen\":true"),
+        "seen was not persisted: {saved}"
+    );
+    assert!(
+        saved.contains("\"advanced\":false"),
+        "the forced panel was persisted as a preference: {saved}"
+    );
+}
+
+#[test]
+fn two_cards_keep_their_own_track_totals() {
+    let ctx = egui::Context::default();
+    let engine = Arc::new(FakeEngine::new(0));
+    *engine.view.lock().unwrap() = view_with(1, 3, 5000);
+    let mut app = fresh_app(engine, ui::logic::blank_persisted(), Settings::default());
+    app.test_add("https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M");
+    app.test_add("https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5N");
+    app.test_set_totals(&[12, 900]);
+    draw(&mut app, &ctx, ui::MIN_SIZE.0 as f32, ui::MIN_SIZE.1 as f32);
+    assert_eq!(
+        app.test_rendered_card_totals(),
+        vec![12, 900],
+        "the run total overwrote each card's own track count"
+    );
+}
+
+#[test]
+fn huge_viewport_still_caps_visible_rows() {
+    let ctx = egui::Context::default();
+    assert_eq!(
+        ui::logic::capped_window_bounds(&(0..5000), 5000, 40),
+        Some(0..40)
+    );
+    let mut app = fresh_app(
+        Arc::new(FakeEngine::new(5000)),
+        ui::logic::blank_persisted(),
+        Settings::default(),
+    );
+    app.test_seed_queue(5000);
+    draw(&mut app, &ctx, 3840.0, 2160.0);
+    assert!(
+        app.test_drawn_cards() <= 40,
+        "drew {} cards in a 3840x2160 window",
+        app.test_drawn_cards()
+    );
+    assert!(
+        app.test_cover_requests() <= 40,
+        "requested {} covers in a 3840x2160 window",
+        app.test_cover_requests()
+    );
+}
+
+#[test]
+fn footer_counter_follows_engine_snapshot() {
+    let ctx = egui::Context::default();
+    let engine = Arc::new(FakeEngine::new(0));
+    *engine.view.lock().unwrap() = view_with(1, 17, 5000);
+    let mut app = fresh_app(
+        engine.clone(),
+        ui::logic::blank_persisted(),
+        Settings::default(),
+    );
+    app.test_add("https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M");
+    draw(
+        &mut app,
+        &ctx,
+        ui::DEFAULT_SIZE.0 as f32,
+        ui::DEFAULT_SIZE.1 as f32,
+    );
+    assert_eq!(app.test_footer_counts(), (17, 5000));
+    {
+        let mut view = engine.view.lock().unwrap();
+        view.done = 42;
+    }
+    draw(
+        &mut app,
+        &ctx,
+        ui::DEFAULT_SIZE.0 as f32,
+        ui::DEFAULT_SIZE.1 as f32,
+    );
+    assert_eq!(app.test_footer_counts(), (42, 5000));
 }

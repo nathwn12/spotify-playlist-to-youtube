@@ -184,6 +184,12 @@ pub fn window_bounds(range: &Range<usize>, len: usize) -> Option<Range<usize>> {
     (start < end).then_some(start..end)
 }
 
+pub fn capped_window_bounds(range: &Range<usize>, len: usize, cap: usize) -> Option<Range<usize>> {
+    let start = range.start.min(len);
+    let end = range.end.min(len).min(start.saturating_add(cap));
+    (start < end).then_some(start..end)
+}
+
 pub fn format_failure_row(row: &Row) -> String {
     let title = if row.track.title.is_empty() {
         "untitled"
@@ -435,6 +441,10 @@ pub struct QueueItem {
     pub preview_tracks: Vec<(String, String)>,
 }
 
+fn returning_seen() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Persisted {
     pub version: u32,
@@ -443,7 +453,7 @@ pub struct Persisted {
     pub width: u32,
     pub height: u32,
     pub window_custom: bool,
-    #[serde(default)]
+    #[serde(default = "returning_seen")]
     pub seen: bool,
 }
 
@@ -574,14 +584,6 @@ pub fn live_phase(view: &RunView) -> String {
         "transferring".to_owned()
     } else {
         "finished".to_owned()
-    }
-}
-
-pub fn track_total(item_total: usize, view: &RunView) -> usize {
-    if view.total > 0 {
-        view.total
-    } else {
-        item_total
     }
 }
 
