@@ -33,6 +33,13 @@ const PLAYLIST_PAGE_TRIES: usize = 2;
 const COVER_MAX: usize = 8 * 1024 * 1024;
 const DUPLICATE_TOAST: &str = "already in the playlist";
 
+#[derive(Clone, Debug)]
+pub struct HttpReply {
+    pub status: StatusCode,
+    pub text: String,
+    pub retry_after: Option<u64>,
+}
+
 #[derive(Clone)]
 pub struct Client {
     store: SharedStore,
@@ -41,6 +48,7 @@ pub struct Client {
 
 impl Client {
     pub fn new(store: SharedStore) -> Self {
+        crate::engine::enable_network_pacing();
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(TIMEOUT_SECS))
             .build()
@@ -93,7 +101,7 @@ impl Client {
         headers: HeaderMap,
         body: Body,
         timeout: Duration,
-    ) -> Result<(StatusCode, String)> {
+    ) -> Result<HttpReply> {
         let resp = self
             .http
             .post(url)
@@ -104,8 +112,17 @@ impl Client {
             .await
             .map_err(|e| transport_error(&e))?;
         let status = resp.status();
+        let retry_after = resp
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<u64>().ok());
         let text = resp.text().await.map_err(|e| transport_error(&e))?;
-        Ok((status, text))
+        Ok(HttpReply {
+            status,
+            text,
+            retry_after,
+        })
     }
 
     async fn post(
@@ -114,7 +131,7 @@ impl Client {
         headers: HeaderMap,
         body: &Value,
         timeout: Duration,
-    ) -> Result<(StatusCode, String)> {
+    ) -> Result<HttpReply> {
         let data = serde_json::to_vec(body)
             .map_err(|e| AppError::parse(format!("request encoding failed: {}", e)))?;
         self.send_body(url, headers, Body::from(data), timeout)
@@ -131,7 +148,7 @@ impl Client {
             "query": query,
             "params": SEARCH_PARAMS,
         });
-        let (status, text) = self
+        let reply = self
             .post(
                 &endpoint("search"),
                 Self::search_headers()?,
@@ -139,10 +156,14 @@ impl Client {
                 Duration::from_secs(TIMEOUT_SECS),
             )
             .await?;
-        if !status.is_success() {
-            return Err(status_error(status.as_u16(), false));
+        if !reply.status.is_success() {
+            crate::engine::Engine::note_retry_after(reply.retry_after.unwrap_or(0));
+            return Err(with_retry(
+                status_error(reply.status.as_u16(), false),
+                reply.retry_after,
+            ));
         }
-        let j: Value = serde_json::from_str(&text)
+        let j: Value = serde_json::from_str(&reply.text)
             .map_err(|_| AppError::parse("search reply was not JSON"))?;
         let cands = candidates_from_search_json(&j);
         let _ = self.store.search_cache_put(&key, &cands);
@@ -250,7 +271,7 @@ impl YtApi for Client {
             "privacyStatus": privacy.as_yt(),
             "videoIds": inline,
         });
-        let (status, text) = match self
+        let reply = match self
             .post(
                 &endpoint("playlist/create"),
                 self.headers()?,
@@ -265,14 +286,17 @@ impl YtApi for Client {
                 e.msg
             ))),
         };
+        let status = reply.status;
+        let text = reply.text;
         let code = status.as_u16();
         if code == 429 || code >= 500 {
+            crate::engine::Engine::note_retry_after(reply.retry_after.unwrap_or(0));
             return Err(AppError::write(
                 "the playlist create's reply was lost, so the app cannot tell whether a playlist with this title was made. Nothing else was sent. Check your YouTube Music library before creating another",
             ));
         }
         if !status.is_success() {
-            return Err(status_error(code, true));
+            return Err(with_retry(status_error(code, true), reply.retry_after));
         }
         let plid = serde_json::from_str::<Value>(&text)
             .ok()
@@ -305,7 +329,7 @@ impl YtApi for Client {
                 "dedupeOption": "DEDUPE_OPTION_SKIP",
             }],
         });
-        let (status, text) = match self
+        let reply = match self
             .post(
                 &endpoint("browse/edit_playlist"),
                 self.headers()?,
@@ -325,17 +349,35 @@ impl YtApi for Client {
                 return Err(e);
             }
         };
+        let status = reply.status;
+        let text = reply.text;
         let code = status.as_u16();
         if code == 429 || code >= 500 {
+            let hint = match reply.retry_after {
+                Some(secs) => format!("Retry-After: {}s", secs),
+                None => format!("HTTP {}", code),
+            };
             return Ok(AddReply::Unsure(format!(
-                "add answered HTTP {} — not resending",
-                code
+                "add answered {} — not resending ({})",
+                hint,
+                text.trim()
             )));
         }
         if !status.is_success() {
-            return Err(status_error(code, true));
+            return Err(with_retry(status_error(code, true), reply.retry_after));
         }
         let st = reply_status(&text);
+        if st.contains("RATE_LIMIT_EXCEEDED") || st.contains("RESOURCE_EXHAUSTED") {
+            return Ok(AddReply::Unsure(format!(
+                "YouTube asked us to slow down — not resending ({})",
+                st
+            )));
+        }
+        if text.contains("unusual traffic") || text.contains("bot wall") {
+            return Ok(AddReply::Unsure(
+                "YouTube asked us to slow down — not resending (bot wall)".into(),
+            ));
+        }
         if st.starts_with("STATUS_DUPLICATE") || is_duplicate_reply(&text, &st) {
             return Ok(AddReply::Duplicate);
         }
@@ -356,112 +398,32 @@ impl YtApi for Client {
     }
 
     async fn read_playlist(&self, playlist_id: &str) -> Result<PlaylistRead> {
-        let mut entries: Vec<String> = Vec::new();
-        let mut seen_tokens: Vec<String> = Vec::new();
-        let mut token = String::new();
-        for _page in 0..PLAYLIST_PAGE_MAX {
-            let mut body = json!({"context": {"client": client()}});
-            if token.is_empty() {
-                body["browseId"] = json!(vl_id(playlist_id));
-            } else {
-                body["continuation"] = json!(token);
+        let yt = self.clone();
+        let id = playlist_id.to_string();
+        collect_paced_pages(playlist_id, |token| {
+            let yt = yt.clone();
+            let id = id.clone();
+            async move {
+                let mut body = json!({"context": {"client": client()}});
+                match token {
+                    Some(value) => {
+                        body["continuation"] = json!(value);
+                    }
+                    None => {
+                        body["browseId"] = json!(vl_id(&id));
+                    }
+                }
+                yt.post(
+                    &endpoint("browse"),
+                    yt.headers()?,
+                    &body,
+                    Duration::from_secs(TIMEOUT_SECS),
+                )
+                .await
             }
-            let mut page: Option<Value> = None;
-            let mut last: Option<AppError> = None;
-            let tries = if token.is_empty() {
-                1
-            } else {
-                PLAYLIST_PAGE_TRIES
-            };
-            for attempt in 0..tries {
-                match self
-                    .post(
-                        &endpoint("browse"),
-                        self.headers()?,
-                        &body,
-                        Duration::from_secs(TIMEOUT_SECS),
-                    )
-                    .await
-                {
-                    Ok((status, text)) if status.is_success() => {
-                        match serde_json::from_str::<Value>(&text) {
-                            Ok(v) => {
-                                page = Some(v);
-                                break;
-                            }
-                            Err(_) => last = Some(AppError::parse("playlist page was not JSON")),
-                        }
-                    }
-                    Ok((status, _)) => last = Some(status_error(status.as_u16(), false)),
-                    Err(e) => last = Some(e),
-                }
-                if !token.is_empty() && attempt + 1 < tries {
-                    continue;
-                }
-                break;
-            }
-            let page = match page {
-                Some(v) => v,
-                None => {
-                    if token.is_empty() {
-                        return Err(last
-                            .unwrap_or_else(|| AppError::parse("playlist read produced no page")));
-                    }
-                    return Ok(partial(playlist_id, &entries));
-                }
-            };
-            let (items, conts) = match playlist_page(&page) {
-                Some(x) => x,
-                None => {
-                    if token.is_empty() {
-                        return Err(AppError::parse("no playlist rows in reply"));
-                    }
-                    return Ok(partial(playlist_id, &entries));
-                }
-            };
-            let mut ids = match entry_ids(&items) {
-                Ok(v) => v,
-                Err(e) => {
-                    if token.is_empty() {
-                        return Err(e);
-                    }
-                    return Ok(partial(playlist_id, &entries));
-                }
-            };
-            entries.append(&mut ids);
-            let nxt = match next_page_token(&conts, &items) {
-                Some(t) => t,
-                None => {
-                    if !conts.is_empty()
-                        || items
-                            .iter()
-                            .any(|i| i.get("continuationItemRenderer").is_some())
-                    {
-                        if token.is_empty() {
-                            return Err(AppError::parse("unrecognised continuation shape"));
-                        }
-                        return Ok(partial(playlist_id, &entries));
-                    }
-                    return Ok(PlaylistRead {
-                        playlist_id: playlist_id.to_string(),
-                        title: String::new(),
-                        entries,
-                        complete: true,
-                    });
-                }
-            };
-            if seen_tokens.contains(&nxt) {
-                if token.is_empty() {
-                    return Err(AppError::parse("continuation token repeated"));
-                }
-                return Ok(partial(playlist_id, &entries));
-            }
-            seen_tokens.push(nxt.clone());
-            token = nxt;
-        }
-        Ok(partial(playlist_id, &entries))
+        })
+        .await
     }
-
     async fn set_cover(&self, playlist_id: &str, cover_url: &str) -> Result<()> {
         if cover_url.trim().is_empty() {
             return Err(AppError::user("no cover"));
@@ -482,7 +444,7 @@ impl YtApi for Client {
         put_header(&mut uh, "content-type", ctype)?;
         put_header(&mut uh, "x-goog-upload-command", "upload, finalize")?;
         put_header(&mut uh, "x-goog-upload-offset", "0")?;
-        let (status, text) = self
+        let reply = self
             .send_body(
                 &up_url,
                 uh,
@@ -490,10 +452,10 @@ impl YtApi for Client {
                 Duration::from_secs(TIMEOUT_SECS),
             )
             .await?;
-        if !status.is_success() {
+        if !reply.status.is_success() {
             return Err(AppError::transient("cover upload was refused"));
         }
-        let blob = serde_json::from_str::<Value>(&text)
+        let blob = serde_json::from_str::<Value>(&reply.text)
             .ok()
             .and_then(|v| {
                 v.get("encryptedBlobId")
@@ -519,7 +481,7 @@ impl YtApi for Client {
         });
         let mut eh = self.headers()?;
         put_header(&mut eh, "x-goog-authuser", "0")?;
-        let (status, text) = self
+        let reply = self
             .post(
                 &endpoint("browse/edit_playlist"),
                 eh,
@@ -527,10 +489,10 @@ impl YtApi for Client {
                 Duration::from_secs(TIMEOUT_SECS),
             )
             .await?;
-        if !status.is_success() || text.contains("\"error\"") {
+        if !reply.status.is_success() || reply.text.contains("\"error\"") {
             return Err(AppError::write("cover attach was refused"));
         }
-        if let Some(st) = serde_json::from_str::<Value>(&text)
+        if let Some(st) = serde_json::from_str::<Value>(&reply.text)
             .ok()
             .and_then(|v| v.get("status").and_then(Value::as_str).map(str::to_string))
         {
@@ -547,7 +509,7 @@ impl YtApi for Client {
             "context": {"client": client()},
             "browseId": "FEmusic_library_landing",
         });
-        let (status, text) = match self
+        let reply = match self
             .post(
                 &endpoint("browse"),
                 Self::headers_for(&c)?,
@@ -564,6 +526,8 @@ impl YtApi for Client {
             }
             Err(e) => return Err(e),
         };
+        let status = reply.status;
+        let text = reply.text;
         let code = status.as_u16();
         if code == 401 || code == 403 {
             return Err(AppError::auth(format!(
@@ -655,6 +619,122 @@ fn transport_error(e: &reqwest::Error) -> AppError {
         status_error(s.as_u16(), false)
     } else {
         AppError::transient("network error talking to YouTube Music")
+    }
+}
+
+/// Paginates a playlist read. Every page request waits out the app-wide
+/// cooldown and takes one pacing gap, so N pages cost N pacings.
+pub async fn collect_paced_pages<F, Fut>(playlist_id: &str, mut fetch: F) -> Result<PlaylistRead>
+where
+    F: FnMut(Option<String>) -> Fut,
+    Fut: Future<Output = Result<HttpReply>>,
+{
+    let mut entries: Vec<String> = Vec::new();
+    let mut seen_tokens: Vec<String> = Vec::new();
+    let mut token: Option<String> = None;
+    for _page in 0..PLAYLIST_PAGE_MAX {
+        let tries = if token.is_none() {
+            1
+        } else {
+            PLAYLIST_PAGE_TRIES
+        };
+        let mut page: Option<Value> = None;
+        let mut last: Option<AppError> = None;
+        for attempt in 0..tries {
+            crate::engine::Engine::pace_page_request().await;
+            match fetch(token.clone()).await {
+                Ok(reply) => {
+                    if let Some(secs) = reply.retry_after {
+                        crate::engine::Engine::note_retry_after(secs);
+                    }
+                    if reply.status.is_success() {
+                        match serde_json::from_str::<Value>(&reply.text) {
+                            Ok(value) => {
+                                page = Some(value);
+                                break;
+                            }
+                            Err(_) => last = Some(AppError::parse("playlist page was not JSON")),
+                        }
+                    } else {
+                        last = Some(with_retry(
+                            status_error(reply.status.as_u16(), false),
+                            reply.retry_after,
+                        ));
+                    }
+                }
+                Err(e) => last = Some(e),
+            }
+            if attempt + 1 < tries {
+                continue;
+            }
+        }
+        let page = match page {
+            Some(value) => value,
+            None => {
+                if token.is_none() {
+                    return Err(
+                        last.unwrap_or_else(|| AppError::parse("playlist read produced no page"))
+                    );
+                }
+                return Ok(partial(playlist_id, &entries));
+            }
+        };
+        let (items, conts) = match playlist_page(&page) {
+            Some(pair) => pair,
+            None => {
+                if token.is_none() {
+                    return Err(AppError::parse("no playlist rows in reply"));
+                }
+                return Ok(partial(playlist_id, &entries));
+            }
+        };
+        let mut ids = match entry_ids(&items) {
+            Ok(found) => found,
+            Err(e) => {
+                if token.is_none() {
+                    return Err(e);
+                }
+                return Ok(partial(playlist_id, &entries));
+            }
+        };
+        entries.append(&mut ids);
+        let next = match next_page_token(&conts, &items) {
+            Some(value) => value,
+            None => {
+                if !conts.is_empty()
+                    || items
+                        .iter()
+                        .any(|item| item.get("continuationItemRenderer").is_some())
+                {
+                    if token.is_none() {
+                        return Err(AppError::parse("unrecognised continuation shape"));
+                    }
+                    return Ok(partial(playlist_id, &entries));
+                }
+                return Ok(PlaylistRead {
+                    playlist_id: playlist_id.to_string(),
+                    title: String::new(),
+                    entries,
+                    complete: true,
+                });
+            }
+        };
+        if seen_tokens.contains(&next) {
+            if token.is_none() {
+                return Err(AppError::parse("continuation token repeated"));
+            }
+            return Ok(partial(playlist_id, &entries));
+        }
+        seen_tokens.push(next.clone());
+        token = Some(next);
+    }
+    Ok(partial(playlist_id, &entries))
+}
+
+fn with_retry(err: AppError, retry_after: Option<u64>) -> AppError {
+    match retry_after {
+        Some(secs) => AppError::new(err.kind, format!("{} Retry-After: {}s", err.msg, secs)),
+        None => err,
     }
 }
 
