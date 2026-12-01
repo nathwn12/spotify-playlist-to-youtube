@@ -928,20 +928,101 @@ pub fn cookie_summary(text: &str) -> CookieSummary {
     out
 }
 
-/// A plausible YouTube Music cookie export, without validating values.
+/// The store parser is the only definition of a cookie export. A row the
+/// clipboard flattened into spaces is a cookie here for exactly the same
+/// reason it is one when saved.
 pub fn is_cookie_export(text: &str) -> bool {
-    if text.trim().is_empty() {
-        return false;
-    }
-    let lower = text.to_ascii_lowercase();
-    let netscape = lower.contains("# netscape http cookie file") || lower.contains("#httponly_");
-    let yt = lower.contains("youtube.com")
-        || YT_AUTH_NAMES
+    let normalized = crate::store::normalize_cookie(text);
+    let pairs: Vec<(&str, &str)> = normalized
+        .split(';')
+        .filter_map(|pair| pair.split_once('='))
+        .map(|(name, value)| (name.trim(), value.trim()))
+        .filter(|(name, value)| !name.is_empty() && !value.is_empty())
+        .collect();
+    pairs.len() >= 2 || pairs.iter().any(|(name, _)| is_auth_name(name))
+}
+
+/// Link or cookie text must be classified window-wide, even while a text
+/// field owns the keyboard. Everything else belongs in the focused field.
+pub fn is_actionable_paste(text: &str) -> bool {
+    let (cookie, rest) = split_cookie_and_text(text);
+    cookie.is_some()
+        || paste_tokens(&rest)
             .iter()
-            .any(|name| lower.contains(&format!("{name}=")));
-    netscape && yt
-        || lower.starts_with("cookie:") && yt
-        || yt && (text.contains('\t') || text.contains('\n'))
+            .any(|token| !matches!(classify_spotify(token), SpotifyLink::Other))
+}
+
+/// Earliest dated row in an export, or 0 when no row carries a date.
+pub fn export_expiry(text: &str) -> i64 {
+    let mut earliest = 0;
+    for line in text.lines() {
+        let mut line = line.trim();
+        if let Some(rest) = line.strip_prefix("#HttpOnly_") {
+            line = rest.trim();
+        }
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let fields: Vec<&str> = if line.contains('\t') {
+            line.split('\t').collect()
+        } else {
+            line.split_whitespace().collect()
+        };
+        if let Some(expiry) = fields
+            .get(4)
+            .and_then(|field| field.trim().parse::<i64>().ok())
+        {
+            if expiry > 0 && (earliest == 0 || expiry < earliest) {
+                earliest = expiry;
+            }
+        }
+    }
+    earliest
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CookieState {
+    Empty,
+    Checking,
+    Working,
+    Stale,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CookiePasteDecision {
+    Adopt(String),
+    Keep(String),
+}
+
+/// Newest valid export wins. An unknown or expired saved cookie cannot block
+/// a fresh paste; a working one keeps its place unless the paste is newer.
+pub fn decide_cookie_paste(
+    state: CookieState,
+    saved_payload: &str,
+    saved_expires_at: i64,
+    pasted: &str,
+    now: i64,
+) -> CookiePasteDecision {
+    let pasted_payload = cookie_payload(pasted);
+    let pasted_expiry = export_expiry(pasted);
+    if pasted_expiry > 0 && pasted_expiry <= now {
+        return CookiePasteDecision::Keep(MSG_COOKIE_EXPIRED.to_owned());
+    }
+    match state {
+        CookieState::Empty => CookiePasteDecision::Adopt(adopted_clipboard_line(&clock_label())),
+        CookieState::Stale => CookiePasteDecision::Adopt(MSG_STALE_COOKIE_REPLACED.to_owned()),
+        CookieState::Checking => CookiePasteDecision::Keep(MSG_ALREADY_SAVED.to_owned()),
+        CookieState::Working => {
+            if !saved_payload.is_empty() && saved_payload == pasted_payload {
+                CookiePasteDecision::Keep(MSG_ALREADY_SAVED.to_owned())
+            } else if saved_expires_at > 0 && pasted_expiry > 0 && pasted_expiry <= saved_expires_at
+            {
+                CookiePasteDecision::Keep(MSG_COOKIE_OLDER.to_owned())
+            } else {
+                CookiePasteDecision::Adopt(newest_cookie_line("the clipboard", &clock_label()))
+            }
+        }
+    }
 }
 
 pub fn cookie_fingerprint(text: &str) -> String {
@@ -1056,7 +1137,8 @@ pub fn clock_label() -> String {
 
 // Plain-language user strings. Every line states one idea: what I did, what I
 // need, or what this is. No implementation words are exposed here.
-pub const MSG_ALREADY_SAVED: &str = "Cookie already saved";
+pub const MSG_ALREADY_SAVED: &str =
+    "That cookie is already saved. Paste a fresh export only if transfers fail.";
 pub const MSG_NOT_SPOTIFY: &str = "That is not a Spotify link or a cookie";
 pub const MSG_TRACK_LINK: &str = "That is a track link — I queue playlists";
 pub const MSG_ALBUM_LINK: &str = "That is an album link — I queue playlists";
@@ -1069,6 +1151,10 @@ pub const MSG_SPOTIFY_OFFLINE: &str = "Could not reach Spotify — will retry";
 pub const MSG_COOKIE_GONE: &str = "Cookie file is gone — choose a newer cookie file";
 pub const MSG_COOKIE_EXPIRED: &str = "Cookie expired — choose a newer cookie file";
 pub const MSG_COOKIE_REFUSED: &str = "Cookie refused — choose a newer cookie file";
+pub const MSG_COOKIE_OLDER: &str =
+    "That cookie export is older than the one already saved. Export a fresh cookie from YouTube Music, then paste it again.";
+pub const MSG_STALE_COOKIE_REPLACED: &str =
+    "Your old cookie had expired, so I replaced it with the fresh one from the clipboard. Try your transfer again.";
 pub const MSG_ALREADY_DONE: &str = "That playlist is already done";
 
 pub fn already_queued_line(skipped: usize) -> String {
@@ -1106,6 +1192,8 @@ pub fn user_strings() -> Vec<String> {
         MSG_COOKIE_GONE,
         MSG_COOKIE_EXPIRED,
         MSG_COOKIE_REFUSED,
+        MSG_COOKIE_OLDER,
+        MSG_STALE_COOKIE_REPLACED,
         MSG_ALREADY_DONE,
     ]
     .iter()
