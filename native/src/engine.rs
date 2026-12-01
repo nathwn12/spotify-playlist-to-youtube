@@ -82,6 +82,47 @@ impl Pace {
     }
 }
 
+/// Audit tail shows `truncate(line, 44)`; metric lines stay inside that budget.
+pub const METRIC_LINE_MAX: usize = 44;
+
+/// Pure, locale-free audit line for one search page. `r=1` means Retry-After was applied.
+pub fn search_page_metric(
+    queries: usize,
+    elapsed_ms: u64,
+    hits: usize,
+    misses: usize,
+    cooldowns: u64,
+    retry_after: bool,
+) -> String {
+    format!(
+        "page search q={queries} {elapsed_ms}ms hit={hits} miss={misses} cd={cooldowns} r={}",
+        u8::from(retry_after)
+    )
+}
+
+/// Pure audit line for one add batch. `inline=1` is the single create request, `0` is sliced.
+pub fn add_batch_metric(count: usize, elapsed_ms: u64, inline: bool) -> String {
+    format!(
+        "add batch n={count} {elapsed_ms}ms inline={}",
+        u8::from(inline)
+    )
+}
+
+/// Pure completion line. `h` is the cache hit percent; `p` is PaceReport in add/search/read/backoff/retry/cooldown order.
+pub fn completion_metric(
+    wall_ms: u64,
+    searches: u64,
+    hit_pct: u64,
+    cooldown_waits: u64,
+    add_ms: u64,
+    pace: &PaceReport,
+) -> String {
+    format!(
+        "done {wall_ms}ms s{searches} h{hit_pct} cd{cooldown_waits} a{add_ms}ms p{}/{}/{}/{}/{}/{}",
+        pace.adds, pace.searches, pace.reads, pace.backoffs, pace.retry_after, pace.cooldown_waits
+    )
+}
+
 /// Named state returned when a start arrives while a transfer is already live.
 pub const ALREADY_RUNNING: &str = "already running";
 
@@ -120,6 +161,9 @@ pub struct Engine {
     runtime: OnceLock<tokio::runtime::Handle>,
     me: OnceLock<Weak<Engine>>,
     pace: Pace,
+    search_queries: AtomicU64,
+    search_hits: AtomicU64,
+    add_ms: AtomicU64,
 }
 
 impl Engine {
@@ -149,6 +193,9 @@ impl Engine {
                 backoff_ns: AtomicU64::new(pace_duration(THROTTLE_BACKOFF).as_nanos() as u64),
                 ..Pace::default()
             },
+            search_queries: AtomicU64::new(0),
+            search_hits: AtomicU64::new(0),
+            add_ms: AtomicU64::new(0),
         });
         let _ = engine.me.set(Arc::downgrade(&engine));
         engine
@@ -221,6 +268,26 @@ impl Engine {
             retry_after: self.pace.retry_after.load(Ordering::SeqCst),
             cooldown_waits: self.pace.cooldown_waits.load(Ordering::SeqCst),
         }
+    }
+
+    fn metric(&self, line: String) {
+        let (event, detail) = line.split_once(' ').unwrap_or((&line, ""));
+        self.store.log(event, detail);
+    }
+
+    fn search_cache_key(query: &str) -> String {
+        format!("yt:search:{}", query.trim())
+    }
+
+    fn search_cache_hits(&self, queries: &[String]) -> usize {
+        queries
+            .iter()
+            .filter(|q| {
+                self.store
+                    .search_cache_get(&Self::search_cache_key(q))
+                    .is_some()
+            })
+            .count()
     }
 
     async fn await_cooldown(&self) {
@@ -789,6 +856,9 @@ impl Engine {
         while !pending.is_empty() {
             let mut next: Vec<(usize, usize)> = Vec::new();
             for chunk in pending.chunks(SEARCH_BATCH) {
+                let page_start = Instant::now();
+                let cd_before = self.pace.cooldown_waits.load(Ordering::SeqCst);
+                let mut retry_after_applied = false;
                 self.await_cooldown().await;
                 self.paced_sleep(self.pace.search(), &self.pace.search_sleeps)
                     .await;
@@ -796,6 +866,8 @@ impl Engine {
                     .iter()
                     .map(|(row, stage)| variants[*row][*stage].clone())
                     .collect();
+                let query_count = queries.len();
+                let hits = self.search_cache_hits(&queries);
                 let replies = self.yt.search_batch(queries, SEARCH_WORKERS).await;
                 for (k, (row, stage)) in chunk.iter().enumerate() {
                     let track = &tracks[*row];
@@ -819,6 +891,7 @@ impl Engine {
                         },
                         Some(Err(e)) => {
                             if e.kind == ErrKind::Throttle {
+                                retry_after_applied |= Self::retry_after_secs(&e.msg).is_some();
                                 self.cool_off(&e.msg).await;
                             }
                             reason = Some(e.msg.clone());
@@ -839,6 +912,19 @@ impl Engine {
                         next.push((*row, *stage + 1));
                     }
                 }
+                let elapsed_ms = page_start.elapsed().as_millis() as u64;
+                let cooldowns = self.pace.cooldown_waits.load(Ordering::SeqCst) - cd_before;
+                self.search_queries
+                    .fetch_add(query_count as u64, Ordering::SeqCst);
+                self.search_hits.fetch_add(hits as u64, Ordering::SeqCst);
+                self.metric(search_page_metric(
+                    query_count,
+                    elapsed_ms,
+                    hits,
+                    query_count.saturating_sub(hits),
+                    cooldowns,
+                    retry_after_applied,
+                ));
             }
             pending = next;
         }
@@ -913,6 +999,8 @@ impl Engine {
             self.persist(rec)?;
             let mut accepted: HashMap<String, usize> = HashMap::new();
             let mut terminal: Option<AppError> = None;
+            let batch_start = Instant::now();
+            let mut sent = 0usize;
             for (k, &slot) in chunk.iter().enumerate() {
                 if self.cancel.load(Ordering::SeqCst) {
                     self.mark_not_sent(
@@ -931,7 +1019,9 @@ impl Engine {
                 let id = plan[slot].clone();
                 watched.insert(id.clone());
                 let owned = plan.iter().filter(|v| **v == id).count() as u32;
-                match self.yt.add_one(&rec.playlist_id, &id).await {
+                let add_reply = self.yt.add_one(&rec.playlist_id, &id).await;
+                sent += 1;
+                match add_reply {
                     Ok(AddReply::Added) => {
                         self.set_slot(slot, Outcome::Added, "");
                         *accepted.entry(id).or_default() += 1;
@@ -997,6 +1087,9 @@ impl Engine {
                     }
                 }
             }
+            let elapsed_ms = batch_start.elapsed().as_millis() as u64;
+            self.add_ms.fetch_add(elapsed_ms, Ordering::SeqCst);
+            self.metric(add_batch_metric(sent, elapsed_ms, false));
             self.publish(&add_phase, None);
             if let Some(e) = terminal {
                 self.mark_not_sent(
@@ -1205,6 +1298,7 @@ impl Engine {
         self.phase("create");
         self.persist(&rec)?;
         let inline = &plan[..plan.len().min(CREATE_INLINE_MAX)];
+        let create_start = Instant::now();
         let reply = self.yt.create_playlist(title, privacy, inline).await.map_err(|e| {
             if Self::verdict(&e) {
                 AppError::new(ErrKind::Write, Self::verdict_text(&e))
@@ -1217,6 +1311,11 @@ impl Engine {
         })?;
         if reply.playlist_id.is_empty() {
             return Err(AppError::unknown("the create reply carried no playlist id, so nothing further was sent — check your library by hand"));
+        }
+        if !inline.is_empty() {
+            let elapsed_ms = create_start.elapsed().as_millis() as u64;
+            self.add_ms.fetch_add(elapsed_ms, Ordering::SeqCst);
+            self.metric(add_batch_metric(inline.len(), elapsed_ms, true));
         }
         rec.playlist_id = reply.playlist_id;
         rec.url = if reply.url.is_empty() {
@@ -1408,7 +1507,28 @@ impl Engine {
     }
 
     async fn run(self: Arc<Self>, req: Request, run_id: u64) {
+        self.search_queries.store(0, Ordering::SeqCst);
+        self.search_hits.store(0, Ordering::SeqCst);
+        self.add_ms.store(0, Ordering::SeqCst);
+        let started = Instant::now();
         let result = self.run_inner(&req, run_id).await;
+        let wall_ms = started.elapsed().as_millis() as u64;
+        let pace = self.pace_report();
+        let queries = self.search_queries.load(Ordering::SeqCst);
+        let hits = self.search_hits.load(Ordering::SeqCst);
+        let hit_pct = if queries == 0 {
+            0
+        } else {
+            (hits * 100 / queries).min(100)
+        };
+        self.metric(completion_metric(
+            wall_ms,
+            pace.searches,
+            hit_pct,
+            pace.cooldown_waits,
+            self.add_ms.load(Ordering::SeqCst),
+            &pace,
+        ));
         let mut st = self.lock();
         if st.active_run == run_id {
             st.view.live = false;
@@ -1908,6 +2028,13 @@ mod tests {
     #[derive(Default)]
     struct FakeStore {
         created: Mutex<HashMap<String, Created>>,
+        logs: Mutex<Vec<String>>,
+    }
+
+    impl FakeStore {
+        fn logs(&self) -> Vec<String> {
+            self.logs.lock().unwrap().clone()
+        }
     }
 
     impl Store for FakeStore {
@@ -1946,7 +2073,12 @@ mod tests {
         fn search_cache_put(&self, _key: &str, _c: &[Candidate]) -> Result<()> {
             Ok(())
         }
-        fn log(&self, _event: &str, _detail: &str) {}
+        fn log(&self, event: &str, detail: &str) {
+            self.logs
+                .lock()
+                .unwrap()
+                .push(format!("{} {}", event, detail));
+        }
         fn log_tail(&self, _n: usize) -> Vec<String> {
             Vec::new()
         }
@@ -2398,5 +2530,46 @@ mod tests {
         assert_eq!(yt2.batches().len(), variants, "all variants are tried");
         assert_eq!(rows2[0].outcome, Outcome::Skipped);
         assert_eq!(rows2[0].reason, "last verdict");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn metrics_emit_one_line_per_search_page_and_add_batch() {
+        let yt = FakeYt::with(true);
+        let store = Arc::new(FakeStore::default());
+        let e = engine(store.clone(), yt.clone(), playlist(2));
+        start(&e);
+        wait_idle(&e).await;
+        let logs = store.logs();
+        let pages: Vec<&String> = logs
+            .iter()
+            .filter(|line| line.starts_with("page search "))
+            .collect();
+        let batches: Vec<&String> = logs
+            .iter()
+            .filter(|line| line.starts_with("add batch "))
+            .collect();
+        assert_eq!(pages.len(), 2, "one line per search page: {logs:?}");
+        assert_eq!(batches.len(), 1, "one line per add batch: {logs:?}");
+        assert!(
+            pages.iter().all(|line| line.starts_with("page search q=1 ")
+                && line.contains(" hit=0 miss=1 cd=0 r=0")),
+            "page lines carry the counters: {pages:?}"
+        );
+        assert!(
+            batches[0].starts_with("add batch n=2 ") && batches[0].ends_with(" inline=1"),
+            "inline add batch: {}",
+            batches[0]
+        );
+        assert!(
+            logs.iter().any(|line| line.starts_with("done ")),
+            "one completion line: {logs:?}"
+        );
+        assert!(
+            pages
+                .iter()
+                .chain(batches.iter())
+                .all(|line| line.chars().count() <= METRIC_LINE_MAX),
+            "metric lines fit the Audit tail"
+        );
     }
 }
