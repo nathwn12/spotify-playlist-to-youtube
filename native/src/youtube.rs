@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
-use reqwest::header::{HeaderMap, HeaderValue};
+use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE};
 use reqwest::{Body, StatusCode};
 use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
@@ -31,7 +31,10 @@ const WORKERS_MAX: usize = 10;
 const CREATE_INLINE_MAX: usize = 50;
 const PLAYLIST_PAGE_MAX: usize = 200;
 const PLAYLIST_PAGE_TRIES: usize = 2;
-const COVER_MAX: usize = 8 * 1024 * 1024;
+const COVER_MAX: usize = 2 * 1024 * 1024;
+const COVER_CONFLICT_WAIT_MS: [u64; 3] = [200, 400, 800];
+const COVER_DOWNLOAD_REFUSED: &str = "cover download was refused";
+const COVER_TOO_LARGE: &str = "cover image is too large";
 const DUPLICATE_TOAST: &str = "already in the playlist";
 
 #[derive(Clone, Debug)]
@@ -39,6 +42,114 @@ pub struct HttpReply {
     pub status: StatusCode,
     pub text: String,
     pub retry_after: Option<u64>,
+}
+
+/// Upload target from the start reply: x-goog-upload-url wins; an upload id
+/// alone reuses the start path with a resumable query.
+pub fn cover_upload_target(start_url: &str, headers: &HeaderMap) -> Option<String> {
+    fn value(h: &HeaderMap, name: &str) -> Option<String> {
+        h.get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    }
+    if let Some(url) = value(headers, "x-goog-upload-url") {
+        return Some(url);
+    }
+    let id =
+        value(headers, "x-guploader-uploadid").or_else(|| value(headers, "X-Goog-Upload-Id"))?;
+    fn escape(value: &str) -> String {
+        let mut out = String::with_capacity(value.len());
+        for b in value.bytes() {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+                out.push(char::from(b));
+            } else {
+                out.push_str(&format!("%{b:02X}"));
+            }
+        }
+        out
+    }
+    let id = escape(&id);
+    let sep = if start_url.contains('?') { '&' } else { '?' };
+    Some(format!(
+        "{start_url}{sep}upload_id={id}&upload_protocol=resumable"
+    ))
+}
+
+/// Commit verdict: one exact STATUS_SUCCEEDED counts; STATUS_FAILED or a
+/// top-level error object vetoes it.
+pub fn cover_commit_ok(reply: &str) -> bool {
+    let v = match serde_json::from_str::<Value>(reply) {
+        Ok(v) if v.is_object() => v,
+        _ => return false,
+    };
+    if v.get("error").is_some_and(Value::is_object) {
+        return false;
+    }
+    let statuses = [
+        v.get("status"),
+        v.get("actionResult").and_then(|a| a.get("status")),
+        v.get("actionResults")
+            .and_then(Value::as_array)
+            .and_then(|a| a.first())
+            .and_then(|a| a.get("status")),
+    ];
+    let mut succeeded = false;
+    for status in statuses.into_iter().flatten().filter_map(Value::as_str) {
+        if status == "STATUS_FAILED" {
+            return false;
+        }
+        succeeded |= status == "STATUS_SUCCEEDED";
+    }
+    succeeded
+}
+
+/// Usable image content type from the download reply, or its exact refusal.
+pub fn cover_image_type(
+    status: StatusCode,
+    ctype: Option<&str>,
+    len: usize,
+) -> Result<&'static str> {
+    if status != StatusCode::OK {
+        return Err(AppError::transient(COVER_DOWNLOAD_REFUSED));
+    }
+    let ctype = ctype
+        .and_then(|s| s.split(';').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase);
+    let ctype = match ctype.as_deref() {
+        Some("image/jpeg") => "image/jpeg",
+        Some("image/png") => "image/png",
+        _ => return Err(AppError::parse("cover download was not a JPEG or PNG")),
+    };
+    if len == 0 {
+        return Err(AppError::transient("cover download was empty"));
+    }
+    if len > COVER_MAX {
+        return Err(AppError::transient(COVER_TOO_LARGE));
+    }
+    Ok(ctype)
+}
+
+/// Only HTTP 409 is re-sent: at most four attempts, 200/400/800 ms apart.
+pub async fn cover_commit_with_retry<F, Fut, S, Sus>(mut send: F, mut wait: S) -> Result<HttpReply>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<HttpReply>>,
+    S: FnMut(Duration) -> Sus,
+    Sus: Future<Output = ()>,
+{
+    let mut attempt = 0usize;
+    loop {
+        let reply = send().await?;
+        if reply.status != StatusCode::CONFLICT || attempt == COVER_CONFLICT_WAIT_MS.len() {
+            return Ok(reply);
+        }
+        wait(Duration::from_millis(COVER_CONFLICT_WAIT_MS[attempt])).await;
+        attempt += 1;
+    }
 }
 
 #[derive(Clone)]
@@ -172,12 +283,10 @@ impl Client {
     }
 
     async fn cover_start(&self, headers: HeaderMap) -> Result<String> {
+        let url = format!("{YT_ORIGIN}/playlist_image_upload/playlist_custom_thumbnail");
         let resp = self
             .http
-            .post(format!(
-                "{}/playlist_image_upload/playlist_custom_thumbnail?authuser=0",
-                YT_ORIGIN
-            ))
+            .post(&url)
             .headers(headers)
             .body(Body::from(Vec::new()))
             .timeout(Duration::from_secs(TIMEOUT_SECS))
@@ -187,11 +296,7 @@ impl Client {
         if !resp.status().is_success() {
             return Err(AppError::transient("cover upload start was refused"));
         }
-        resp.headers()
-            .get("x-goog-upload-url")
-            .and_then(|v| v.to_str().ok())
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
+        cover_upload_target(&url, resp.headers())
             .ok_or_else(|| AppError::parse("cover upload start carried no upload URL"))
     }
 
@@ -204,9 +309,15 @@ impl Client {
             .send()
             .await
             .map_err(|e| transport_error(&e))?;
-        if resp.status() != StatusCode::OK {
-            return Err(AppError::transient("cover download was refused"));
+        let status = resp.status();
+        if status != StatusCode::OK {
+            return Err(AppError::transient(COVER_DOWNLOAD_REFUSED));
         }
+        let header_ctype = resp
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
         let mut img = Vec::new();
         loop {
             let chunk = resp.chunk().await.map_err(|e| transport_error(&e))?;
@@ -215,21 +326,12 @@ impl Client {
                 Some(b) => {
                     img.extend_from_slice(&b);
                     if img.len() > COVER_MAX {
-                        return Err(AppError::transient("cover image is too large"));
+                        return Err(AppError::transient(COVER_TOO_LARGE));
                     }
                 }
             }
         }
-        if img.is_empty() {
-            return Err(AppError::transient("cover download was empty"));
-        }
-        let ctype = if img.starts_with(&[0xFF, 0xD8, 0xFF]) {
-            "image/jpeg"
-        } else if img.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
-            "image/png"
-        } else {
-            return Err(AppError::parse("cover download was not a JPEG or PNG"));
-        };
+        let ctype = cover_image_type(status, header_ctype.as_deref(), img.len())?;
         Ok((img, ctype))
     }
 }
@@ -431,7 +533,6 @@ impl YtApi for Client {
         }
         let (img, ctype) = self.fetch_image(cover_url).await?;
         let mut hs = self.headers()?;
-        put_header(&mut hs, "content-type", "text/plain; charset=utf-8")?;
         put_header(&mut hs, "x-goog-upload-command", "start")?;
         put_header(
             &mut hs,
@@ -439,7 +540,6 @@ impl YtApi for Client {
             &img.len().to_string(),
         )?;
         put_header(&mut hs, "x-goog-upload-protocol", "resumable")?;
-        put_header(&mut hs, "x-goog-authuser", "0")?;
         let up_url = self.cover_start(hs).await?;
         let mut uh = self.headers()?;
         put_header(&mut uh, "content-type", ctype)?;
@@ -480,26 +580,30 @@ impl YtApi for Client {
                 },
             }],
         });
-        let mut eh = self.headers()?;
-        put_header(&mut eh, "x-goog-authuser", "0")?;
-        let reply = self
-            .post(
-                &endpoint("browse/edit_playlist"),
-                eh,
-                &body,
-                Duration::from_secs(TIMEOUT_SECS),
-            )
-            .await?;
-        if !reply.status.is_success() || reply.text.contains("\"error\"") {
-            return Err(AppError::write("cover attach was refused"));
+        let eh = self.headers()?;
+        let commit_url = endpoint("browse/edit_playlist");
+        let commit_body = body.clone();
+        let reply = cover_commit_with_retry(
+            move || {
+                let h = eh.clone();
+                let b = commit_body.clone();
+                let u = commit_url.clone();
+                async move {
+                    self.post(&u, h, &b, Duration::from_secs(TIMEOUT_SECS))
+                        .await
+                }
+            },
+            tokio::time::sleep,
+        )
+        .await?;
+        if !reply.status.is_success() {
+            return Err(AppError::write(format!(
+                "cover attach was refused HTTP {}",
+                reply.status.as_u16()
+            )));
         }
-        if let Some(st) = serde_json::from_str::<Value>(&reply.text)
-            .ok()
-            .and_then(|v| v.get("status").and_then(Value::as_str).map(str::to_string))
-        {
-            if !st.contains("SUCCEEDED") {
-                return Err(AppError::write("cover attach was refused"));
-            }
+        if !cover_commit_ok(&reply.text) {
+            return Err(AppError::write("cover attach was refused"));
         }
         Ok(())
     }
