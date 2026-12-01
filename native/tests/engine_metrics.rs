@@ -2,9 +2,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use sp2yt::engine::{
-    add_batch_metric, completion_metric, search_page_metric, PaceReport, METRIC_LINE_MAX,
+    add_batch_metric, completion_metric, cover_metric, search_page_metric, PaceReport,
+    METRIC_LINE_MAX,
 };
-use sp2yt::model::{Candidate, Created, Result, Settings, Store};
+use sp2yt::model::{AppError, Candidate, Created, Result, Settings, Store};
 use sp2yt::store::SqliteStore;
 use sp2yt::youtube::{search_cache_hits, search_cached};
 
@@ -52,11 +53,51 @@ fn completion_line_uses_one_instrumented_counter_set() {
 }
 
 #[test]
+fn cover_success_line_is_exact() {
+    assert_eq!(cover_metric(&Ok(())), "cover ok");
+}
+
+#[test]
+fn cover_failure_line_is_exact_with_status_and_body() {
+    let err =
+        AppError::write(r#"cover attach was refused HTTP 403: {"error":"thumbnail not allowed"}"#);
+    assert_eq!(
+        cover_metric(&Err(err)),
+        r#"cover fail http=403 cover attach was refused HTTP 403: {"error":"thumbnail not allowed"}"#
+    );
+}
+
+#[test]
+fn cover_failure_falls_back_to_err_kind() {
+    assert_eq!(
+        cover_metric(&Err(AppError::parse("cover upload carried no blob id"))),
+        "cover fail kind=parse cover upload carried no blob id"
+    );
+    assert_eq!(
+        cover_metric(&Err(AppError::transient("timed out\n\twhile\twaiting"))),
+        "cover fail kind=transient timed out while waiting"
+    );
+}
+
+#[test]
+fn cover_failure_collapses_whitespace_and_caps_the_whole_line() {
+    let body = format!("HTTP 500 refused: {}", "line one\n\tline two ".repeat(40));
+    let line = cover_metric(&Err(AppError::write(body)));
+    assert!(line.starts_with("cover fail http=500 HTTP 500 refused: line one line two "));
+    assert!(!line.contains('\n') && !line.contains('\t') && !line.contains("  "));
+    assert!(
+        line.chars().count() + " run=18446744073709551615".len() <= METRIC_LINE_MAX,
+        "the run tag must survive the {METRIC_LINE_MAX}-char cap: {line}"
+    );
+}
+
+#[test]
 fn every_metric_line_fits_the_file_budget() {
     for line in [
         search_page_metric(8, 1240, 6, 2, 0, false),
         add_batch_metric(100, 990, false),
         completion_metric(4820, 12, 12, 9, 3, 2, 990, &pace()),
+        cover_metric(&Ok(())),
     ] {
         assert!(
             line.chars().count() <= METRIC_LINE_MAX,
