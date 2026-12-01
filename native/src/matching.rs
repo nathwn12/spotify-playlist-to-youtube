@@ -87,15 +87,6 @@ fn found_labels(cands: &[&Candidate]) -> String {
     out
 }
 
-const PLAIN_FORBIDDEN: &[&str] = &[
-    "slowed",
-    "sped up",
-    "nightcore",
-    "reverb",
-    "8d",
-    "bass boosted",
-];
-
 pub fn decide(track: &Track, cands: &[Candidate]) -> Decision {
     let query = format!("{} {}", track.title.trim(), track.artist.trim())
         .trim()
@@ -121,10 +112,7 @@ pub fn decide(track: &Track, cands: &[Candidate]) -> Decision {
     } else {
         let plain: Vec<&Candidate> = cands
             .iter()
-            .filter(|c| {
-                let sig = version_sig(&c.title);
-                !PLAIN_FORBIDDEN.iter().any(|tag| sig.contains(tag))
-            })
+            .filter(|c| version_sig(&c.title).is_empty())
             .collect();
         if plain.is_empty() && !cands.is_empty() {
             let refs: Vec<&Candidate> = cands.iter().collect();
@@ -180,10 +168,10 @@ pub fn decide(track: &Track, cands: &[Candidate]) -> Decision {
         }
     }
 
-    if !matching_score::supported(&best) {
+    if !matching_score::supported(&best) && !best.d.is_some_and(|d| d > 0.0) {
         return skip(
             format!(
-                "no confident match (title only - no artist agreement and no usable duration reading: '{}' | '{}' [{}], similarity {:.2}) for: {}",
+                "no confident match (title only - artist agreement below 0.50: '{}' | '{}' [{}], similarity {:.2}) for: {}",
                 best.cand.title, best.cand.artist, best.cand.video_id, best.score, query
             ),
             "title only",
