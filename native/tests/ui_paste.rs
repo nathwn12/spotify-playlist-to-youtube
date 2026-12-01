@@ -197,10 +197,14 @@ impl TransferControl for FakeEngine {
 
 const SECRET: &str = "supersecretvalue1234567890";
 
-fn export(value: &str) -> String {
+fn export_at(value: &str, expiry: i64) -> String {
     format!(
-        "# Netscape HTTP Cookie File\n.music.youtube.com\tTRUE\t/\tTRUE\t2147483647\tSAPISID\t{value}\n.music.youtube.com\tTRUE\t/\tTRUE\t2147483647\t__Secure-3PAPISID\t{value}\n"
+        "# Netscape HTTP Cookie File\n.music.youtube.com\tTRUE\t/\tTRUE\t{expiry}\tSAPISID\t{value}\n.music.youtube.com\tTRUE\t/\tTRUE\t{expiry}\t__Secure-3PAPISID\t{value}\n"
     )
+}
+
+fn export(value: &str) -> String {
+    export_at(value, 2_147_483_647)
 }
 
 fn make_app_tracked() -> (ui::App, Arc<FakeStore>, Arc<AtomicUsize>, Arc<AtomicBool>) {
@@ -328,58 +332,6 @@ fn contrast(foreground: egui::Color32, background: egui::Color32) -> f32 {
     let a = luminance(foreground);
     let b = luminance(background);
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
-}
-
-#[test]
-fn paste_box_geometry_is_identical_for_short_and_30kb_pastes() {
-    let short = format!("Cookie: SID={}", "a".repeat(18));
-    assert_eq!(short.len(), 30);
-    let long = format!("{}{}", export(SECRET), "x".repeat(30_000));
-
-    let (short_box, short_sheet) = {
-        let mut app = make_app().0;
-        app.test_set_paste(&short);
-        draw(&mut app);
-        (app.regions["paste_box"], app.regions["sheet"])
-    };
-    let (long_box, long_sheet) = {
-        let mut app = make_app().0;
-        app.test_set_paste(&long);
-        draw(&mut app);
-        (app.regions["paste_box"], app.regions["sheet"])
-    };
-
-    assert_eq!(short_box.size(), long_box.size());
-    assert_eq!(short_box, long_box);
-    assert_eq!(short_sheet, long_sheet);
-    assert!(
-        short_box.height() <= 70.0,
-        "paste box grew: {:?}",
-        short_box
-    );
-}
-
-#[test]
-fn a_pasted_value_is_never_rendered() {
-    let text = export(SECRET);
-    let mut app = make_app().0;
-    app.test_set_paste(&text);
-    draw(&mut app);
-
-    let summary = ui::logic::cookie_summary(&text);
-    let lines = summary.lines();
-    assert!(lines.iter().any(|line| line.contains(".music.youtube.com")));
-    assert!(lines.iter().any(|line| line.contains("SAPISID=…7890")));
-    assert_eq!(summary.auth_names(), vec!["SAPISID", "__Secure-3PAPISID"]);
-
-    for line in &lines {
-        assert!(!line.contains(SECRET), "summary leaked: {line}");
-    }
-    assert!(!ui::logic::connection_banner(&summary).contains(SECRET));
-    assert!(!ui::logic::offer_line(&summary).contains(SECRET));
-    for rendered in app.test_rendered_text() {
-        assert!(!rendered.contains(SECRET), "rendered leaked: {rendered}");
-    }
 }
 
 #[test]
@@ -945,5 +897,164 @@ fn empty_auto_connect_scan_names_what_it_searched() {
     assert_eq!(
         ui::logic::scan_report("/cookies", true),
         "looked in Desktop, Downloads and /cookies"
+    );
+}
+
+#[test]
+fn pasting_a_fresh_cookie_replaces_an_expired_saved_one() {
+    let (mut app, store) = make_app();
+    let ctx = egui::Context::default();
+    app.test_set_saved_cookie(&export("aaaaaaaaaaaaaaaaaaaaaaaaaa"));
+    app.test_cookie_fail("cookie expired");
+    settle();
+    draw_with_events(&mut app, &ctx, vec![]);
+    assert!(
+        app.test_notice()
+            .unwrap_or_default()
+            .to_lowercase()
+            .contains("expired"),
+        "the saved cookie must first be known as expired"
+    );
+
+    draw_with_events(
+        &mut app,
+        &ctx,
+        vec![paste(&export("bbbbbbbbbbbbbbbbbbbbbbbbbb"))],
+    );
+    assert_eq!(
+        *store.set_calls.lock().unwrap(),
+        1,
+        "a fresh export was refused while an expired cookie was saved"
+    );
+    let notice = app.test_notice().unwrap_or_default();
+    assert!(notice.to_lowercase().contains("expired"), "{notice}");
+    assert!(notice.to_lowercase().contains("replaced"), "{notice}");
+    assert!(notice.to_lowercase().contains("try"), "{notice}");
+}
+
+#[test]
+fn an_older_pasted_cookie_never_replaces_a_working_one() {
+    let (mut app, store) = make_app();
+    let ctx = egui::Context::default();
+    let saved = export_at("aaaaaaaaaaaaaaaaaaaaaaaaaa", 2_147_483_647);
+    app.test_set_saved_cookie_file(&saved, "Desktop", PathBuf::from("cookies.txt"));
+    let older = export_at("bbbbbbbbbbbbbbbbbbbbbbbbbb", 1_900_000_000);
+    draw_with_events(&mut app, &ctx, vec![paste(&older)]);
+    assert_eq!(
+        *store.set_calls.lock().unwrap(),
+        0,
+        "an older export overwrote a working cookie"
+    );
+    let notice = app.test_notice().unwrap_or_default();
+    assert!(notice.to_lowercase().contains("older"), "{notice}");
+    assert!(notice.to_lowercase().contains("fresh"), "{notice}");
+}
+
+#[test]
+fn ctrl_v_lands_in_the_watch_folder_field_and_a_link_still_queues() {
+    let (mut app, _) = make_app();
+    let ctx = egui::Context::default();
+    app.test_set_sheet(true);
+    draw_with_events(&mut app, &ctx, vec![]);
+    ctx.memory_mut(|memory| memory.request_focus(egui::Id::new("watch-folder")));
+
+    let folder = r"C:\Users\nathan\Cookies";
+    app.test_set_clipboard(Some(folder.to_owned()));
+    draw_with_events(&mut app, &ctx, vec![ctrl_v()]);
+    assert_eq!(
+        app.test_watch_folder(),
+        folder,
+        "the watch folder field did not receive the pasted path"
+    );
+    assert_eq!(app.test_queue_len(), 0, "a folder path is not a playlist");
+
+    ctx.memory_mut(|memory| memory.request_focus(egui::Id::new("watch-folder")));
+    app.test_set_clipboard(Some(LINK_A.to_owned()));
+    draw_with_events(&mut app, &ctx, vec![ctrl_v()]);
+    assert_eq!(
+        app.test_queue_len(),
+        1,
+        "a link must still queue while a text field is focused"
+    );
+    assert_eq!(
+        app.test_watch_folder(),
+        folder,
+        "the link must not overwrite the folder path"
+    );
+}
+
+#[test]
+fn a_single_space_flattened_row_is_classified_as_a_cookie() {
+    let row = ".music.youtube.com TRUE / TRUE 2147483647 SAPISID flattenedvalue1234567890";
+    assert!(
+        ui::logic::is_cookie_export(row),
+        "the paste sniff must agree with the store parser"
+    );
+    let (mut app, store) = make_app();
+    let ctx = egui::Context::default();
+    draw_with_events(&mut app, &ctx, vec![paste(row)]);
+    assert_eq!(
+        *store.set_calls.lock().unwrap(),
+        1,
+        "a single flattened row was not adopted"
+    );
+}
+
+#[test]
+fn a_corrupt_database_names_the_file_and_offers_retry() {
+    let dir = std::env::temp_dir().join(format!(
+        "sp2yt-corrupt-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("native.db"), vec![b'x'; 512]).unwrap();
+    let error = match sp2yt::store::SqliteStore::open_in(&dir) {
+        Ok(_) => panic!("corrupt database was accepted"),
+        Err(error) => error,
+    };
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let mut screen = ui::test_store_error(error);
+    let ctx = egui::Context::default();
+    let input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            Vec2::new(760.0, 600.0),
+        )),
+        ..Default::default()
+    };
+    let _ = ctx.run(input, |ctx| screen.test_draw(ctx));
+
+    let message = screen.test_message();
+    let lower = message.to_lowercase();
+    assert!(lower.contains("native.db"), "{message}");
+    assert!(lower.contains("saved cookies"), "{message}");
+    assert!(
+        lower.contains("back up") || lower.contains("rename"),
+        "{message} does not say what to do with the file"
+    );
+    assert!(
+        screen.test_buttons().iter().any(|button| button == "retry"),
+        "no Retry button: {:?}",
+        screen.test_buttons()
+    );
+}
+
+#[test]
+fn a_permission_error_keeps_the_writable_hint() {
+    let error = AppError::unknown("store directory: Access is denied. (os error 5)");
+    let screen = ui::test_store_error(error);
+    let message = screen.test_message();
+    assert!(
+        message.contains("%APPDATA% is writable"),
+        "a permission failure still needs the permission hint: {message}"
+    );
+    assert!(
+        !message.to_lowercase().contains("back up"),
+        "a permission failure is not corruption: {message}"
     );
 }

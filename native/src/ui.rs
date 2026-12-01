@@ -70,23 +70,106 @@ struct LinkOutcome {
     done: bool,
 }
 
-struct ErrorApp {
+pub struct ErrorApp {
     message: String,
+    #[cfg(test)]
+    buttons: Vec<String>,
+}
+
+impl ErrorApp {
+    fn new(message: String) -> Self {
+        Self {
+            message,
+            #[cfg(test)]
+            buttons: Vec::new(),
+        }
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui) -> (bool, bool) {
+        ui.colored_label(theme::FAILED, "Startup failed");
+        ui.label(&self.message);
+        let quit = ui
+            .add_sized([140.0, theme::HIT], Button::new("Quit"))
+            .clicked();
+        #[cfg(test)]
+        self.buttons.push("quit".to_owned());
+        let retry = ui
+            .add_sized([140.0, theme::HIT], Button::new("Retry"))
+            .clicked();
+        #[cfg(test)]
+        self.buttons.push("retry".to_owned());
+        (quit, retry)
+    }
+
+    fn restart() -> bool {
+        match std::env::current_exe() {
+            Ok(exe) => std::process::Command::new(exe).spawn().is_ok(),
+            Err(_) => false,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn test_draw(&mut self, ctx: &egui::Context) {
+        self.buttons.clear();
+        egui::CentralPanel::default().show(ctx, |ui| {
+            self.show(ui);
+        });
+    }
+
+    #[cfg(test)]
+    pub fn test_message(&self) -> String {
+        self.message.clone()
+    }
+
+    #[cfg(test)]
+    pub fn test_buttons(&self) -> Vec<String> {
+        self.buttons.clone()
+    }
 }
 
 impl eframe::App for ErrorApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.colored_label(theme::FAILED, "Startup failed");
-            ui.label(&self.message);
-            if ui
-                .add_sized([140.0, theme::HIT], Button::new("Quit"))
-                .clicked()
-            {
-                ctx.send_viewport_cmd(ViewportCommand::Close);
-            }
-        });
+        let (quit, retry) = egui::CentralPanel::default()
+            .show(ctx, |ui| self.show(ui))
+            .inner;
+        let restarted = retry && Self::restart();
+        if quit || restarted {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
     }
+}
+
+fn store_error_app(error: crate::model::AppError) -> ErrorApp {
+    let lower = error.msg.to_ascii_lowercase();
+    let corrupt = lower.contains("could not be read");
+    let permission = lower.contains("denied")
+        || lower.contains("unable to open database file")
+        || lower.contains("store directory");
+    let message = if corrupt {
+        format!(
+            "{} Back up or rename native.db in {}, then press Retry to open sp2yt again.",
+            error.msg,
+            backends::store_paths_text()
+        )
+    } else if permission {
+        format!(
+            "Could not open the store at {}: {}. Check that %APPDATA% is writable, then press Retry.",
+            backends::store_paths_text(),
+            error.msg
+        )
+    } else {
+        format!(
+            "Could not open the store at {}: {}. Press Retry to try again.",
+            backends::store_paths_text(),
+            error.msg
+        )
+    };
+    ErrorApp::new(message)
+}
+
+#[cfg(test)]
+pub fn test_store_error(error: crate::model::AppError) -> ErrorApp {
+    store_error_app(error)
 }
 
 pub struct App {
@@ -106,8 +189,6 @@ pub struct App {
     cookie_source: String,
     cookie_status: CookieStatus,
     cookie_generation: u64,
-    paste: String,
-    paste_open: bool,
     detected: Option<Detected>,
     pending_offer: Option<ClipboardOffer>,
     handled_hash: Option<String>,
@@ -120,6 +201,7 @@ pub struct App {
     last_candidates: Vec<logic::CookieCandidate>,
     success_banner: Option<(String, Instant)>,
     cookie_expired: bool,
+    saved_expires_at: i64,
     undo: Option<UndoState>,
 
     settings: Settings,
@@ -217,14 +299,7 @@ pub fn run() -> eframe::Result<()> {
             theme::apply(&cc.egui_ctx);
             let store = match backends::open_store() {
                 Ok(store) => store,
-                Err(error) => {
-                    let message = format!(
-                        "Could not open the store at {}: {}. Check that %APPDATA% is writable. The window stays open read-only.",
-                        backends::store_paths_text(),
-                        error.msg
-                    );
-                    return Ok(Box::new(ErrorApp { message }));
-                }
+                Err(error) => return Ok(Box::new(store_error_app(error))),
             };
             let rt = match tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
@@ -237,7 +312,7 @@ pub fn run() -> eframe::Result<()> {
                         "Could not start the async runtime: {}. Try restarting sp2yt.",
                         error
                     );
-                    return Ok(Box::new(ErrorApp { message }));
+                    return Ok(Box::new(ErrorApp::new(message)));
                 }
             };
             let ready = window.elapsed();
@@ -269,8 +344,6 @@ pub fn run() -> eframe::Result<()> {
                 cookie_source: "vault".to_owned(),
                 cookie_status: CookieStatus::Empty,
                 cookie_generation: 0,
-                paste: String::new(),
-                paste_open: false,
                 detected: None,
                 pending_offer: None,
                 handled_hash: None,
@@ -283,6 +356,7 @@ pub fn run() -> eframe::Result<()> {
                 last_candidates: Vec::new(),
                 success_banner: None,
                 cookie_expired: false,
+                saved_expires_at: 0,
                 undo: None,
                 settings: settings.clone(),
                 watch_folder: settings.watch_folder.unwrap_or_default(),
@@ -393,8 +467,6 @@ impl App {
             cookie_source: "test".to_owned(),
             cookie_status: CookieStatus::Empty,
             cookie_generation: 0,
-            paste: String::new(),
-            paste_open: false,
             detected: None,
             pending_offer: None,
             handled_hash: None,
@@ -407,6 +479,7 @@ impl App {
             last_candidates: Vec::new(),
             success_banner: None,
             cookie_expired: false,
+            saved_expires_at: 0,
             undo: None,
             settings: Settings::default(),
             watch_folder: String::new(),
@@ -517,10 +590,9 @@ impl App {
         self.cookie_path = path;
         self.cookie_summary = Some(summary.clone());
         self.cookie_expired = false;
+        self.saved_expires_at = logic::export_expiry(raw);
         self.handled_hash = Some(logic::cookie_fingerprint(raw));
         self.pending_offer = None;
-        self.paste_open = false;
-        self.paste.clear();
         self.success_banner = Some((logic::connection_banner(&summary), Instant::now()));
         self.set_notice(line, false);
         self.check_cookie(payload, source.to_owned());
@@ -655,11 +727,24 @@ impl App {
         }
         let (cookie, rest) = logic::split_cookie_and_text(text);
         if let Some(raw) = &cookie {
-            if self.cookie.is_empty() {
-                let line = logic::adopted_clipboard_line(&logic::clock_label());
-                self.adopt_export(raw, "clipboard", None, &line);
-            } else {
-                self.set_notice(logic::MSG_ALREADY_SAVED, false);
+            let state = match &self.cookie_status {
+                CookieStatus::Empty => logic::CookieState::Empty,
+                CookieStatus::Checking => logic::CookieState::Checking,
+                CookieStatus::Verified(_) => logic::CookieState::Working,
+                CookieStatus::Failed(_) => logic::CookieState::Stale,
+            };
+            let decision = logic::decide_cookie_paste(
+                state,
+                &self.cookie,
+                self.saved_expires_at,
+                raw,
+                logic::now_secs(),
+            );
+            match decision {
+                logic::CookiePasteDecision::Adopt(line) => {
+                    self.adopt_export(raw, "clipboard", None, &line)
+                }
+                logic::CookiePasteDecision::Keep(line) => self.set_notice(line, false),
             }
         }
         let links = rest.trim();
@@ -728,7 +813,9 @@ impl App {
                 _ => true,
             });
         });
-        let link_focused = ctx.memory(|memory| memory.has_focus(egui::Id::new("add-link")));
+        let focused = ctx.memory(|memory| memory.focused());
+        let link_focused = focused == Some(egui::Id::new("add-link"));
+        let field_focused = link_focused || focused == Some(egui::Id::new("watch-folder"));
         #[cfg(test)]
         let image_clipboard = self.test_image_clipboard;
         #[cfg(not(test))]
@@ -743,6 +830,10 @@ impl App {
             }
         }
         for text in texts {
+            if field_focused && !logic::is_actionable_paste(&text) {
+                ctx.input_mut(|input| input.events.push(Event::Text(text)));
+                continue;
+            }
             self.apply_paste(&text, link_focused);
         }
     }
@@ -1768,9 +1859,6 @@ impl App {
                     {
                         self.disconnect();
                     }
-                    if self.paste_open {
-                        self.draw_paste_box(ui);
-                    }
                     if self.undo.is_some()
                         && ui
                             .add_sized([296.0, 30.0], Button::new("Undo adoption").frame(false))
@@ -1810,6 +1898,7 @@ impl App {
                     let response = ui.add_sized(
                         [296.0, theme::HIT],
                         egui::TextEdit::singleline(&mut self.watch_folder)
+                            .id(egui::Id::new("watch-folder"))
                             .hint_text("optional folder"),
                     );
                     if response.changed() {
@@ -1879,27 +1968,6 @@ impl App {
                         self.save_state();
                     }
                 });
-            });
-    }
-
-    /// Fixed three-row viewport: the box geometry never depends on paste length.
-    /// Only the masked summary is drawn, never the raw value.
-    fn draw_paste_box(&mut self, ui: &mut egui::Ui) {
-        let width = 296.0f32.min(ui.available_width().max(1.0));
-        let height = 66.0f32;
-        let rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(width, height));
-        self.region("paste_box", rect);
-        ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
-        let summary = logic::cookie_summary(&self.paste);
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-        egui::ScrollArea::vertical()
-            .id_salt("paste_summary")
-            .max_height(height)
-            .show(&mut child, |ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                for line in summary.lines() {
-                    ui.add(egui::Label::new(RichText::new(line).color(theme::INK)).wrap());
-                }
             });
     }
 
@@ -2379,13 +2447,6 @@ impl App {
     }
 
     #[cfg(test)]
-    pub fn test_set_paste(&mut self, text: &str) {
-        self.paste = text.to_owned();
-        self.paste_open = true;
-        self.sheet_open = true;
-    }
-
-    #[cfg(test)]
     pub fn test_set_clipboard(&mut self, text: Option<String>) {
         backends::set_test_clipboard(text);
     }
@@ -2400,6 +2461,7 @@ impl App {
         self.cookie = raw.to_owned();
         self.cookie_source = "vault".to_owned();
         self.cookie_summary = Some(logic::cookie_summary(raw));
+        self.saved_expires_at = logic::export_expiry(raw);
     }
 
     #[cfg(test)]
@@ -2456,9 +2518,6 @@ impl App {
         }
         if let Some(summary) = &self.cookie_summary {
             out.extend(summary.lines());
-        }
-        if self.paste_open {
-            out.extend(logic::cookie_summary(&self.paste).lines());
         }
         if let Some(offer) = &self.pending_offer {
             out.push(logic::offer_line(&offer.summary));
@@ -2661,6 +2720,7 @@ impl App {
         self.cookie = logic::cookie_payload(raw).to_owned();
         self.cookie_source = source.to_owned();
         self.cookie_summary = Some(logic::cookie_summary(raw));
+        self.saved_expires_at = logic::export_expiry(raw);
         self.cookie_status = CookieStatus::Verified(source.to_owned());
         self.checked_at = Some(logic::clock_label());
         self.cookie_path = Some(path);
@@ -2680,6 +2740,10 @@ impl App {
     #[cfg(test)]
     pub fn test_notice_failed(&self) -> bool {
         self.notice_failed
+    }
+    #[cfg(test)]
+    pub fn test_watch_folder(&self) -> &str {
+        &self.watch_folder
     }
 }
 
