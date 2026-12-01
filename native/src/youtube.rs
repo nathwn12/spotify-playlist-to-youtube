@@ -41,6 +41,7 @@ pub struct Client {
 
 impl Client {
     pub fn new(store: SharedStore) -> Self {
+        crate::engine::enable_network_pacing();
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(TIMEOUT_SECS))
             .build()
@@ -104,7 +105,23 @@ impl Client {
             .await
             .map_err(|e| transport_error(&e))?;
         let status = resp.status();
+        let retry_after = resp
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<u64>().ok());
         let text = resp.text().await.map_err(|e| transport_error(&e))?;
+        let text = if status.as_u16() == 429 {
+            format!(
+                "{} Retry-After: {}",
+                text,
+                retry_after
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| "unknown".into())
+            )
+        } else {
+            text
+        };
         Ok((status, text))
     }
 
@@ -328,14 +345,26 @@ impl YtApi for Client {
         let code = status.as_u16();
         if code == 429 || code >= 500 {
             return Ok(AddReply::Unsure(format!(
-                "add answered HTTP {} — not resending",
-                code
+                "add answered HTTP {} — not resending ({})",
+                code,
+                text.trim()
             )));
         }
         if !status.is_success() {
             return Err(status_error(code, true));
         }
         let st = reply_status(&text);
+        if st.contains("RATE_LIMIT_EXCEEDED") || st.contains("RESOURCE_EXHAUSTED") {
+            return Ok(AddReply::Unsure(format!(
+                "YouTube asked us to slow down — not resending ({})",
+                st
+            )));
+        }
+        if text.contains("unusual traffic") || text.contains("bot wall") {
+            return Ok(AddReply::Unsure(
+                "YouTube asked us to slow down — not resending (bot wall)".into(),
+            ));
+        }
         if st.starts_with("STATUS_DUPLICATE") || is_duplicate_reply(&text, &st) {
             return Ok(AddReply::Duplicate);
         }
