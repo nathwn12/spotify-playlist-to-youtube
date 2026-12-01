@@ -46,6 +46,7 @@ pub struct Engine {
     cancel: AtomicBool,
     next_run: AtomicU64,
     decider: Decider,
+    runtime: OnceLock<tokio::runtime::Handle>,
     me: OnceLock<Weak<Engine>>,
 }
 
@@ -68,6 +69,7 @@ impl Engine {
             cancel: AtomicBool::new(false),
             next_run: AtomicU64::new(0),
             decider,
+            runtime: OnceLock::new(),
             me: OnceLock::new(),
         });
         let _ = engine.me.set(Arc::downgrade(&engine));
@@ -975,16 +977,25 @@ impl Engine {
 }
 
 impl TransferControl for Engine {
+    fn set_runtime(&self, handle: tokio::runtime::Handle) {
+        let _ = self.runtime.set(handle);
+    }
+
     fn start(&self, url: String, title: Option<String>, privacy: Privacy) -> Result<u64> {
         if url.trim().is_empty() {
             return Err(AppError::user("a Spotify playlist link is required"));
         }
         let engine = self.me()?;
-        let handle = tokio::runtime::Handle::try_current().map_err(|_| {
-            AppError::unknown(
-                "the transfer needs a Tokio runtime, but none is running on this thread",
-            )
-        })?;
+        let handle = self
+            .runtime
+            .get()
+            .cloned()
+            .or_else(|| tokio::runtime::Handle::try_current().ok())
+            .ok_or_else(|| {
+                AppError::unknown(
+                    "the transfer could not start because no task runner was attached — restart sp2yt",
+                )
+            })?;
         let request = Request {
             url,
             title,
