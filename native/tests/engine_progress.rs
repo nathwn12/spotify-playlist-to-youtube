@@ -3,9 +3,12 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use reqwest::StatusCode;
 use sp2yt::engine::{Engine, ADD_INTERVAL, SEARCH_INTERVAL, THROTTLE_BACKOFF, YT_PLAYLIST_CAP};
 use sp2yt::matching;
 use sp2yt::model::*;
+use sp2yt::youtube::{collect_paced_pages, HttpReply};
+use std::sync::OnceLock;
 use tokio::sync::Semaphore;
 
 const URL: &str = "https://open.spotify.com/playlist/sp";
@@ -743,6 +746,7 @@ async fn search_requests_are_paced_one_by_one() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reads_honour_cooldown_and_pacing() {
+    let _guard = page_lock().lock().await;
     let n = 60;
     let (yt, _store, engine) = setup(n);
     engine.set_pace(
@@ -821,4 +825,120 @@ async fn terminal_error_shows_the_friendly_text() {
     let error = engine.snapshot().error.unwrap_or_default();
     assert!(error.contains("sign-in has expired"), "error was {}", error);
     assert!(!error.contains("STATUS_FAILED"), "raw upstream text leaked");
+}
+
+const FIRST_PAGE: &str = include_str!("fixtures/playlist_page.json");
+const SECOND_PAGE: &str = include_str!("fixtures/continuation_page.json");
+const LAST_PAGE: &str = r#"{"appendContinuationItemsAction":{"continuationItems":[{"musicResponsiveListItemRenderer":{"playlistItemData":{"videoId":"ddddddddddd"}}}]}}"#;
+
+static PAGE_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+
+fn page_lock() -> &'static tokio::sync::Mutex<()> {
+    PAGE_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+fn http_reply(status: u16, text: &str, retry_after: Option<u64>) -> HttpReply {
+    HttpReply {
+        status: StatusCode::from_u16(status).unwrap(),
+        text: text.to_string(),
+        retry_after,
+    }
+}
+
+fn page_index(token: &Option<String>) -> usize {
+    match token.as_deref() {
+        None => 0,
+        Some("PAGE2TOKEN") => 1,
+        _ => 2,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_playlist_page_is_paced() {
+    let _guard = page_lock().lock().await;
+    Engine::reset_page_state();
+    Engine::set_page_backoff_cap(Duration::from_millis(1));
+    let pages = [FIRST_PAGE, SECOND_PAGE, LAST_PAGE];
+    let read = collect_paced_pages("PL", |token| {
+        let body = pages[page_index(&token)];
+        async move { Ok(http_reply(200, body, None)) }
+    })
+    .await
+    .unwrap();
+
+    assert!(read.complete, "the last page ends the read");
+    assert!(read.entries.len() >= 3, "entries from all pages are kept");
+    assert_eq!(
+        Engine::page_report().paces,
+        3,
+        "three continuation pages cost three paced requests"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retry_after_on_page_two_cools_off_before_the_retry() {
+    let _guard = page_lock().lock().await;
+    Engine::reset_page_state();
+    Engine::set_page_backoff_cap(Duration::from_millis(30));
+    let pages = [FIRST_PAGE, SECOND_PAGE, LAST_PAGE];
+    let failed = Arc::new(AtomicBool::new(false));
+    let stamps = Arc::new(Mutex::new(Vec::new()));
+    let read = {
+        let failed = failed.clone();
+        let stamps = stamps.clone();
+        collect_paced_pages("PL", move |token| {
+            let body = pages[page_index(&token)];
+            let failed = failed.clone();
+            let stamps = stamps.clone();
+            async move {
+                stamps.lock().unwrap().push(Instant::now());
+                if page_index(&token) == 1 && !failed.swap(true, Ordering::SeqCst) {
+                    Ok(http_reply(503, "upstream busy", Some(2)))
+                } else {
+                    Ok(http_reply(200, body, None))
+                }
+            }
+        })
+        .await
+        .unwrap()
+    };
+
+    assert!(read.complete, "the read continued after the 503");
+    let report = Engine::page_report();
+    assert_eq!(
+        report.retry_after, 2,
+        "the header value reached the cooldown"
+    );
+    assert!(report.cooldowns >= 1, "the retry waited out the cooldown");
+    let stamps = stamps.lock().unwrap();
+    assert!(stamps.len() >= 4, "the failed page was retried");
+    assert!(
+        stamps[2].duration_since(stamps[1]) >= Duration::from_millis(25),
+        "no request started before the cooldown elapsed"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn twoxx_json_with_retry_after_still_parses() {
+    let _guard = page_lock().lock().await;
+    Engine::reset_page_state();
+    Engine::set_page_backoff_cap(Duration::from_millis(1));
+    let pages = [FIRST_PAGE, SECOND_PAGE, LAST_PAGE];
+    let read = collect_paced_pages("PL", |token| {
+        let body = pages[page_index(&token)];
+        async move { Ok(http_reply(200, body, Some(4))) }
+    })
+    .await
+    .unwrap();
+
+    assert!(
+        read.complete,
+        "the JSON still parsed with the header present"
+    );
+    assert!(read.entries.len() >= 3, "all page entries were decoded");
+    assert_eq!(
+        Engine::page_report().retry_after,
+        4,
+        "the header was recorded out of band"
+    );
 }

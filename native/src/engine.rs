@@ -20,6 +20,17 @@ pub const THROTTLE_BACKOFF: Duration = Duration::from_secs(60);
 
 static COOLDOWN: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
 static NETWORK_PACING: AtomicBool = AtomicBool::new(false);
+static PAGE_PACES: AtomicU64 = AtomicU64::new(0);
+static PAGE_COOLDOWNS: AtomicU64 = AtomicU64::new(0);
+static LAST_RETRY_AFTER: AtomicU64 = AtomicU64::new(0);
+static PAGE_BACKOFF_CAP_NS: AtomicU64 = AtomicU64::new(86_400_000_000_000);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PageReport {
+    pub paces: u64,
+    pub cooldowns: u64,
+    pub retry_after: u64,
+}
 
 /// The real network client turns pacing on; fakes keep runs instant.
 pub fn enable_network_pacing() {
@@ -154,6 +165,46 @@ impl Engine {
             .store(backoff.as_nanos() as u64, Ordering::SeqCst);
     }
 
+    /// Test seam: cap a Retry-After cooldown so tests do not wait in real seconds.
+    pub fn set_page_backoff_cap(cap: Duration) {
+        PAGE_BACKOFF_CAP_NS.store(cap.as_nanos() as u64, Ordering::SeqCst);
+    }
+
+    pub fn page_report() -> PageReport {
+        PageReport {
+            paces: PAGE_PACES.load(Ordering::SeqCst),
+            cooldowns: PAGE_COOLDOWNS.load(Ordering::SeqCst),
+            retry_after: LAST_RETRY_AFTER.load(Ordering::SeqCst),
+        }
+    }
+
+    /// Test seam: clear the page counters and cooldown between cases.
+    pub fn reset_page_state() {
+        PAGE_PACES.store(0, Ordering::SeqCst);
+        PAGE_COOLDOWNS.store(0, Ordering::SeqCst);
+        LAST_RETRY_AFTER.store(0, Ordering::SeqCst);
+        Self::set_cooldown(Duration::ZERO);
+    }
+
+    /// One read page request: wait out the app-wide cooldown, then the pacing gap.
+    pub async fn pace_page_request() {
+        let wait = Self::cooldown_remaining();
+        if !wait.is_zero() {
+            PAGE_COOLDOWNS.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(wait).await;
+        }
+        if NETWORK_PACING.load(Ordering::SeqCst) {
+            tokio::time::sleep(SEARCH_INTERVAL).await;
+        }
+        PAGE_PACES.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn note_retry_after(secs: u64) {
+        LAST_RETRY_AFTER.store(secs, Ordering::SeqCst);
+        let cap = Duration::from_nanos(PAGE_BACKOFF_CAP_NS.load(Ordering::SeqCst));
+        Self::set_cooldown(Duration::from_secs(secs).min(cap));
+    }
+
     /// Test seam: hold the app-wide cooldown without spending wall time here.
     pub fn hold_cooldown(duration: Duration) {
         Self::set_cooldown(duration);
@@ -180,8 +231,7 @@ impl Engine {
 
     async fn paced_read(&self) {
         self.await_cooldown().await;
-        self.paced_sleep(self.pace.search(), &self.pace.read_sleeps)
-            .await;
+        self.pace.read_sleeps.fetch_add(1, Ordering::SeqCst);
     }
 
     fn cooldown_remaining() -> Duration {
@@ -604,6 +654,9 @@ impl Engine {
                             }
                         },
                         Some(Err(e)) => {
+                            if e.kind == ErrKind::Throttle {
+                                self.cool_off(&e.msg).await;
+                            }
                             reason = Some(e.msg.clone());
                             if !transport_failures.contains(row) {
                                 transport_failures.push(*row);
@@ -647,7 +700,12 @@ impl Engine {
                     Decision::Skipped { reason, .. } => self.skip_row(row, reason),
                     Decision::Matched { .. } => self.skip_row(row, "a match carried no video id"),
                 },
-                Some(Err(e)) => self.skip_row(row, e.msg.clone()),
+                Some(Err(e)) => {
+                    if e.kind == ErrKind::Throttle {
+                        self.cool_off(&e.msg).await;
+                    }
+                    self.skip_row(row, e.msg.clone());
+                }
                 None => self.skip_row(row, "the second search answered no row"),
             }
         }
