@@ -249,6 +249,7 @@ pub fn run() -> eframe::Result<()> {
             let yt = backends::make_yt(store.clone());
             let spotify = backends::make_spotify();
             let engine = backends::make_engine(store.clone(), yt.clone(), spotify.clone());
+            engine.set_runtime(rt.handle().clone());
             let settings = store.settings();
             let cookie = store.vault_get(SITE).unwrap_or_default();
             let cookie_summary = Some(logic::cookie_summary(cookie.as_str()));

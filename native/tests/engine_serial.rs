@@ -310,3 +310,34 @@ async fn cancel_flag_stops_further_sends() {
         "every unsent copy is marked not sent"
     );
 }
+
+#[test]
+fn start_from_a_thread_with_no_ambient_runtime_is_accepted() {
+    let n = 4;
+    let (playlist, candidates) = fixture(n);
+    let gate = Arc::new(Semaphore::new(0));
+    let yt = FakeYt::new(candidates);
+    let spotify = Arc::new(FakeSpotify {
+        playlist,
+        gate: gate.clone(),
+    });
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let engine = Engine::new(Arc::new(FakeStore::default()), yt.clone(), spotify);
+    engine.set_runtime(rt.handle().clone());
+
+    let started = std::thread::spawn({
+        let engine = engine.clone();
+        move || engine.start(URL.into(), None, Privacy::Private)
+    })
+    .join()
+    .expect("the start thread does not panic");
+
+    let run_id =
+        started.expect("a start from a thread with no ambient runtime is accepted once attached");
+    assert_eq!(engine.snapshot().run_id, run_id, "the run is claimed");
+    assert!(engine.snapshot().live, "the run is live");
+}

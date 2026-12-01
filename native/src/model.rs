@@ -325,6 +325,8 @@ pub type SharedSpotify = Arc<dyn SpotifyApi>;
 /// The UI window onto one engine instance. Implemented by engine::Engine and
 /// faked in UI tests; keeps the UI independent of the transfer internals.
 pub trait TransferControl: Send + Sync {
+    /// The UI thread carries no tokio context; the app hands the engine its runtime once.
+    fn set_runtime(&self, _handle: tokio::runtime::Handle) {}
     fn start(&self, url: String, title: Option<String>, privacy: Privacy) -> Result<u64>;
     fn cancel(&self, run_id: u64);
     fn retry_now(&self, run_id: u64);
