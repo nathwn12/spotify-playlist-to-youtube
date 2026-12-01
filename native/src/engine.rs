@@ -108,6 +108,54 @@ pub fn add_batch_metric(count: usize, elapsed_ms: u64, inline: bool) -> String {
     )
 }
 
+/// Pure cover-outcome line; the run tag is appended by the metric sink.
+pub fn cover_metric(outcome: &Result<()>) -> String {
+    match outcome {
+        Ok(()) => "cover ok".to_string(),
+        Err(err) => {
+            let tag = match cover_http_status(&err.msg) {
+                Some(status) => format!("http={status}"),
+                None => format!("kind={}", format!("{:?}", err.kind).to_ascii_lowercase()),
+            };
+            let reason = collapse_cover_ws(&format!("{tag} {}", err.msg));
+            let budget = METRIC_LINE_MAX
+                .saturating_sub("cover fail ".len() + " run=18446744073709551615".len());
+            let reason: String = reason.chars().take(budget).collect();
+            format!("cover fail {reason}")
+        }
+    }
+}
+
+fn cover_http_status(msg: &str) -> Option<u16> {
+    msg.match_indices("HTTP ").find_map(|(i, _)| {
+        let digits: String = msg[i + 5..]
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .take(3)
+            .collect();
+        (digits.len() == 3).then(|| digits.parse().ok()).flatten()
+    })
+}
+
+fn collapse_cover_ws(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut pending = false;
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            if !out.is_empty() {
+                pending = true;
+            }
+        } else {
+            if pending {
+                out.push(' ');
+                pending = false;
+            }
+            out.push(ch);
+        }
+    }
+    out
+}
+
 /// Pure completion line. `set=inst` are run-scoped instrumented counters; `pace=` is the
 /// cumulative PaceReport in add/search/read/backoff/retry/cooldown order.
 pub fn completion_metric(
@@ -1354,7 +1402,8 @@ impl Engine {
             st.view.title = rec.title.clone();
         }
         if let Some(url) = cover {
-            let _ = self.yt.set_cover(&rec.playlist_id, url).await;
+            let outcome = self.yt.set_cover(&rec.playlist_id, url).await;
+            self.metric(cover_metric(&outcome));
         }
         self.phase("checking what YouTube saved");
         self.paced_read().await;
@@ -1878,6 +1927,8 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
     use std::time::{Duration, Instant};
 
+    static METRIC_CAPTURE_LOCK: Mutex<()> = Mutex::new(());
+
     #[derive(Default)]
     struct FakeYtState {
         entries: Vec<String>,
@@ -1890,6 +1941,7 @@ mod tests {
         read_calls: usize,
         batch_sizes: Vec<usize>,
         worker_values: Vec<usize>,
+        cover_fail: Option<AppError>,
         empty_queries: HashSet<String>,
     }
 
@@ -1922,6 +1974,10 @@ mod tests {
 
         fn hide(&self, id: String) {
             self.state.lock().unwrap().hidden.insert(id);
+        }
+
+        fn set_cover_error(&self, err: AppError) {
+            self.state.lock().unwrap().cover_fail = Some(err);
         }
 
         fn adds(&self) -> Vec<String> {
@@ -2028,7 +2084,10 @@ mod tests {
         }
 
         async fn set_cover(&self, _playlist_id: &str, _cover: &str) -> Result<()> {
-            Ok(())
+            match self.state.lock().unwrap().cover_fail.clone() {
+                Some(err) => Err(err),
+                None => Ok(()),
+            }
         }
 
         async fn check_cookie(&self, _cookie: &str) -> Result<()> {
@@ -2128,6 +2187,12 @@ mod tests {
             total: n,
             tracks,
         }
+    }
+
+    fn playlist_with_cover(n: usize) -> Playlist {
+        let mut pl = playlist(n);
+        pl.cover = Some("https://img.example/cover.jpg".into());
+        pl
     }
 
     fn engine(store: Arc<FakeStore>, yt: Arc<FakeYt>, pl: Playlist) -> Arc<Engine> {
@@ -2551,6 +2616,9 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn metrics_emit_one_file_line_per_search_page_and_add_batch() {
+        let _guard = METRIC_CAPTURE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         crate::store::capture_metrics(true);
         let yt = FakeYt::with(true);
         let store = Arc::new(FakeStore::default());
@@ -2620,6 +2688,94 @@ mod tests {
             store.cache_gets(),
             0,
             "the client's own lookup reports cache hits; the engine must not probe"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cover_failure_logs_one_line_and_transfer_still_completes() {
+        let _guard = METRIC_CAPTURE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::store::capture_metrics(true);
+        let yt = FakeYt::with(true);
+        yt.set_cover_error(AppError::write(
+            "cover attach was refused HTTP 403:\n\t{\"error\":\"thumbnail not allowed\"}",
+        ));
+        let store = Arc::new(FakeStore::default());
+        let e = engine(store.clone(), yt.clone(), playlist_with_cover(2));
+        start(&e);
+        wait_idle(&e).await;
+        let captured = crate::store::captured_metrics();
+        crate::store::capture_metrics(false);
+        let run = e.metric_run.load(Ordering::SeqCst);
+        let expected = format!(
+            r#"metric cover fail http=403 cover attach was refused HTTP 403: {{"error":"thumbnail not allowed"}} run={run}"#
+        );
+        let covers: Vec<&String> = captured
+            .iter()
+            .filter(|line| line.starts_with("metric cover "))
+            .collect();
+        assert_eq!(
+            covers,
+            vec![&expected],
+            "exactly one cover line: {captured:?}"
+        );
+        assert_eq!(e.snapshot().counts.added, 2, "transfer still completes");
+        assert!(
+            e.snapshot().error.is_none(),
+            "cover error does not fail the run"
+        );
+        assert!(
+            !store.logs().iter().any(|line| line.contains("cover")),
+            "cover line must not enter the audit table: {:?}",
+            store.logs()
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cover_success_logs_one_line() {
+        let _guard = METRIC_CAPTURE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::store::capture_metrics(true);
+        let yt = FakeYt::with(true);
+        let store = Arc::new(FakeStore::default());
+        let e = engine(store, yt, playlist_with_cover(2));
+        start(&e);
+        wait_idle(&e).await;
+        let captured = crate::store::captured_metrics();
+        crate::store::capture_metrics(false);
+        let run = e.metric_run.load(Ordering::SeqCst);
+        let expected = format!("metric cover ok run={run}");
+        let covers: Vec<&String> = captured
+            .iter()
+            .filter(|line| line.starts_with("metric cover "))
+            .collect();
+        assert_eq!(
+            covers,
+            vec![&expected],
+            "exactly one cover line: {captured:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn no_cover_logs_nothing() {
+        let _guard = METRIC_CAPTURE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::store::capture_metrics(true);
+        let yt = FakeYt::with(true);
+        let store = Arc::new(FakeStore::default());
+        let e = engine(store, yt, playlist(2));
+        start(&e);
+        wait_idle(&e).await;
+        let captured = crate::store::captured_metrics();
+        crate::store::capture_metrics(false);
+        assert!(
+            !captured
+                .iter()
+                .any(|line| line.starts_with("metric cover ")),
+            "no cover means no cover metric: {captured:?}"
         );
     }
 }
