@@ -76,7 +76,7 @@ The Python and WebView implementation the app replaced is still in the tree as `
 native/         the app: Rust, egui, one exe
 native/src/     store and vault, spotify, youtube, matching, engine, ui
 scripts/        build lane and the legacy gate
-docs/           protocol
+docs/           protocol, UI and UX rules
 assets/         images
 ```
 
@@ -89,6 +89,7 @@ assets/         images
 - [Issues](https://github.com/nathwn12/spotify-playlist-to-youtube/issues)
 - [Releases](https://github.com/nathwn12/spotify-playlist-to-youtube/releases)
 - [Protocol](docs/PROTOCOL.md)
+- [UI and UX rules](docs/UI-DESIGN.md)
 - [Change invariants](AGENTS.md)
 - [MIT](LICENSE)
 
