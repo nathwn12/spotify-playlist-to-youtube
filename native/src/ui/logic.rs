@@ -5,7 +5,7 @@ use eframe::egui::{Color32, Key, Modifiers};
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 
-use crate::model::{Counts, ErrKind, Outcome, Privacy, Row, RunView};
+use crate::model::{Counts, ErrKind, Outcome, Privacy, Row, RunView, Settings};
 
 pub const FILTERS: [&str; 6] = [
     "All",
@@ -443,6 +443,8 @@ pub struct Persisted {
     pub width: u32,
     pub height: u32,
     pub window_custom: bool,
+    #[serde(default)]
+    pub seen: bool,
 }
 
 pub const PERSIST_VERSION: u32 = 1;
@@ -454,12 +456,13 @@ pub fn window_size_for(
     monitor: Option<(u32, u32)>,
 ) -> (u32, u32) {
     if !custom {
-        return (760, 600);
+        return super::DEFAULT_SIZE;
     }
+    let min = super::MIN_SIZE;
     let max = monitor.unwrap_or((3840, 2160));
     (
-        width.clamp(620, max.0.max(620)),
-        height.clamp(460, max.1.max(460)),
+        width.clamp(min.0, max.0.max(min.0)),
+        height.clamp(min.1, max.1.max(min.1)),
     )
 }
 
@@ -468,10 +471,18 @@ pub fn blank_persisted() -> Persisted {
         version: PERSIST_VERSION,
         queue: Vec::new(),
         advanced: false,
-        width: 760,
-        height: 600,
+        width: super::DEFAULT_SIZE.0,
+        height: super::DEFAULT_SIZE.1,
         window_custom: false,
+        seen: false,
     }
+}
+
+pub fn opens_settings_on_start(saved: &Persisted, settings: &Settings) -> bool {
+    if saved.seen {
+        return saved.advanced;
+    }
+    saved.queue.is_empty() && *settings == Settings::default()
 }
 
 pub fn enqueue(
@@ -563,6 +574,14 @@ pub fn live_phase(view: &RunView) -> String {
         "transferring".to_owned()
     } else {
         "finished".to_owned()
+    }
+}
+
+pub fn track_total(item_total: usize, view: &RunView) -> usize {
+    if view.total > 0 {
+        view.total
+    } else {
+        item_total
     }
 }
 
@@ -1351,11 +1370,14 @@ mod tests {
 
     #[test]
     fn window_size_restore_uses_design_size_without_a_drag() {
-        assert_eq!(window_size_for(1107, 844, false, None), (760, 600));
+        assert_eq!(
+            window_size_for(1107, 844, false, None),
+            crate::ui::DEFAULT_SIZE
+        );
         assert_eq!(window_size_for(1107, 844, true, None), (1107, 844));
         assert_eq!(
             window_size_for(100, 100, true, Some((1920, 1080))),
-            (620, 460)
+            crate::ui::MIN_SIZE
         );
         assert_eq!(
             window_size_for(3000, 2000, true, Some((1920, 1080))),
@@ -1653,6 +1675,7 @@ mod tests {
             width: 900,
             height: 800,
             window_custom: true,
+            seen: true,
         };
         let loaded = persistence_roundtrip(&saved).unwrap();
         assert_eq!(loaded, saved);
