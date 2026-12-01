@@ -198,7 +198,7 @@ fn cookie_diagnostic(raw: &str, auth: &[&str]) -> String {
     )
 }
 
-fn normalize_cookie(raw: &str) -> String {
+pub fn normalize_cookie(raw: &str) -> String {
     if raw.is_empty() {
         return String::new();
     }
@@ -608,6 +608,19 @@ fn migrate(conn: &mut Connection) -> Result<()> {
     Ok(())
 }
 
+fn corrupt_db(dir: &Path, why: &str) -> AppError {
+    let detail = format!(
+        "native.db is {why}; saved cookies, settings, search cache and log could not be read; the file was left untouched"
+    );
+    mirror_log(
+        &dir.join("native.log"),
+        &format!("{} db_corrupt {}\n", now(), scrub_detail(&detail)),
+    );
+    AppError::unknown(format!(
+        "saved cookies, settings, search cache and log could not be read: {why}; the damaged native.db was left untouched"
+    ))
+}
+
 pub struct SqliteStore {
     conn: Mutex<Connection>,
     dir: PathBuf,
@@ -620,7 +633,24 @@ impl SqliteStore {
 
     pub fn open_in(dir: &Path) -> Result<Arc<Self>> {
         fs::create_dir_all(dir).map_err(|e| AppError::unknown(format!("store directory: {e}")))?;
-        let mut conn = Connection::open(dir.join("native.db")).map_err(db_err)?;
+        let db_path = dir.join("native.db");
+        let existed = db_path.exists();
+        let len = if existed {
+            fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0)
+        } else {
+            0
+        };
+        if existed && len < 100 {
+            return Err(corrupt_db(dir, &format!("only {len} bytes long")));
+        }
+        let mut conn = Connection::open(&db_path).map_err(db_err)?;
+        if existed {
+            match conn.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0)) {
+                Ok(v) if v.eq_ignore_ascii_case("ok") => {}
+                Ok(v) => return Err(corrupt_db(dir, &format!("integrity check said {v}"))),
+                Err(e) => return Err(corrupt_db(dir, &format!("integrity check failed: {e}"))),
+            }
+        }
         conn.execute_batch(
             "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL;",
         )
@@ -783,17 +813,25 @@ fn mirror_log(path: &Path, line: &str) {
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_atomic_with(path, bytes, |from, to| fs::rename(from, to))
+}
+
+/// Test seam: the commit step is injectable so a failed rename is drivable headlessly.
+pub fn write_atomic_with<F>(path: &Path, bytes: &[u8], commit: F) -> std::io::Result<()>
+where
+    F: Fn(&Path, &Path) -> std::io::Result<()>,
+{
     let tmp = path.with_extension(format!("tmp{}", std::process::id()));
     {
         let mut f = File::create(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
     }
-    match fs::rename(&tmp, path) {
+    match commit(&tmp, path) {
         Ok(()) => Ok(()),
-        Err(_) => {
-            let _ = fs::remove_file(path);
-            fs::rename(&tmp, path)
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            Err(e)
         }
     }
 }

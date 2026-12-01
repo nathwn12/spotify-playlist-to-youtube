@@ -50,7 +50,7 @@ impl Client {
 
     fn cookie(&self) -> Result<String> {
         let raw = self.store.vault_get("yt").unwrap_or_default();
-        let c = normalize_cookie(&raw);
+        let c = crate::store::normalize_cookie(&raw);
         if c.is_empty() {
             Err(AppError::auth(
                 "no YouTube Music cookie saved — upload a full Cookie from music.youtube.com",
@@ -542,17 +542,7 @@ impl YtApi for Client {
     }
 
     async fn check_cookie(&self, cookie: &str) -> Result<()> {
-        let c = normalize_cookie(cookie);
-        if c.is_empty() {
-            return Err(AppError::auth(
-                "cookie missing — upload your music.youtube.com cookie file",
-            ));
-        }
-        if find_sapisid(&c).is_none() {
-            return Err(AppError::auth(
-                "no SAPISID in file — re-export the full Cookie from music.youtube.com",
-            ));
-        }
+        let c = checked_cookie(cookie)?;
         let body = json!({
             "context": {"client": client()},
             "browseId": "FEmusic_library_landing",
@@ -605,6 +595,26 @@ impl YtApi for Client {
             ))
         }
     }
+}
+
+fn checked_cookie(cookie: &str) -> Result<String> {
+    let c = crate::store::normalize_cookie(cookie);
+    if c.is_empty() {
+        return Err(AppError::auth(
+            "cookie missing — upload your music.youtube.com cookie file",
+        ));
+    }
+    if find_sapisid(&c).is_none() {
+        return Err(AppError::auth(
+            "no SAPISID in file — re-export the full Cookie from music.youtube.com",
+        ));
+    }
+    Ok(c)
+}
+
+/// Local half of check_cookie: shape and SAPISID checks, no network call.
+pub fn check_cookie_local(cookie: &str) -> Result<()> {
+    checked_cookie(cookie).map(|_| ())
 }
 
 fn endpoint(path: &str) -> String {
@@ -666,72 +676,6 @@ fn status_error(status: u16, write: bool) -> AppError {
         )),
         _ => AppError::unknown(format!("YouTube Music answered HTTP {}", status)),
     }
-}
-
-fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
-    let p = prefix.as_bytes();
-    let b = s.as_bytes();
-    if b.len() >= p.len() && b[..p.len()].eq_ignore_ascii_case(p) {
-        Some(&s[p.len()..])
-    } else {
-        None
-    }
-}
-
-fn push_pair(pairs: &mut Vec<(String, String)>, key: &str, value: &str) {
-    if let Some(slot) = pairs.iter_mut().find(|(k, _)| k == key) {
-        slot.1 = value.to_string();
-    } else {
-        pairs.push((key.to_string(), value.to_string()));
-    }
-}
-
-fn normalize_cookie(raw: &str) -> String {
-    let s = raw.trim().trim_matches('"').trim_matches('\'');
-    let s = strip_prefix_ci(s, "cookie:").map(str::trim).unwrap_or(s);
-    if !s.contains("# Netscape") && !s.contains('\t') && !s.contains('\n') {
-        return s.to_string();
-    }
-    let mut pairs: Vec<(String, String)> = Vec::new();
-    for line in s.lines() {
-        let mut line = line.trim();
-        if line.starts_with("#HttpOnly_") {
-            line = line[10..].trim();
-        }
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if let Some(rest) = strip_prefix_ci(line, "cookie:") {
-            line = rest.trim();
-        }
-        if line.contains('\t') {
-            let parts: Vec<&str> = line.split('\t').collect();
-            if parts.len() >= 7 {
-                let key = parts[5].trim();
-                let value = parts[6].trim();
-                if !key.is_empty() && !value.is_empty() && value != "__Host-" {
-                    push_pair(&mut pairs, key, value);
-                }
-            }
-            continue;
-        }
-        if line.contains('=') && !line.contains("://") {
-            for p in line.split(';') {
-                let p = p.trim();
-                if p.starts_with('#') {
-                    continue;
-                }
-                if let Some((k, v)) = p.split_once('=') {
-                    push_pair(&mut pairs, k.trim(), v.trim());
-                }
-            }
-        }
-    }
-    pairs
-        .into_iter()
-        .map(|(k, v)| format!("{}={}", k, v))
-        .collect::<Vec<_>>()
-        .join("; ")
 }
 
 fn find_sapisid(cookie: &str) -> Option<String> {
@@ -1317,7 +1261,8 @@ mod tests {
 
     #[test]
     fn normalize_netscape_rows() {
-        let c = normalize_cookie(include_str!("../tests/fixtures/cookie_netscape.txt"));
+        let c =
+            crate::store::normalize_cookie(include_str!("../tests/fixtures/cookie_netscape.txt"));
         assert_eq!(
             c,
             "SAPISID=final_sid; __Secure-3PAPISID=new_sid; SID=session_value"
@@ -1328,10 +1273,13 @@ mod tests {
     #[test]
     fn normalize_plain_cookie_passthrough() {
         assert_eq!(
-            normalize_cookie("  \"SAPISID=abc; SID=x\"  "),
+            crate::store::normalize_cookie("  \"SAPISID=abc; SID=x\"  "),
             "SAPISID=abc; SID=x"
         );
-        assert_eq!(normalize_cookie("Cookie: SAPISID=abc"), "SAPISID=abc");
+        assert_eq!(
+            crate::store::normalize_cookie("Cookie: SAPISID=abc"),
+            "SAPISID=abc"
+        );
     }
 
     #[tokio::test]
