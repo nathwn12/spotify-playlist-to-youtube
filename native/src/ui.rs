@@ -212,6 +212,7 @@ pub struct App {
     notice: Option<String>,
     notice_failed: bool,
     reset_confirm: bool,
+    clear_confirm: bool,
 
     queue: Vec<QueueItem>,
     selected: Option<usize>,
@@ -380,6 +381,7 @@ pub fn run() -> eframe::Result<()> {
                 notice: None,
                 notice_failed: false,
                 reset_confirm: false,
+                clear_confirm: false,
                 queue: saved.queue,
                 selected: None,
                 add_text: String::new(),
@@ -512,6 +514,7 @@ impl App {
             notice: None,
             notice_failed: false,
             reset_confirm: false,
+            clear_confirm: false,
             queue: Vec::new(),
             selected: None,
             add_text: String::new(),
@@ -958,6 +961,57 @@ impl App {
         self.save_state();
     }
 
+    /// A "Finished" claim needs terminal rows and proof that every created run is complete.
+    fn finish_proof(&self) -> Option<logic::FinishHint> {
+        if self.queue_running || self.view.live || self.queue.is_empty() {
+            return None;
+        }
+        if !self
+            .queue
+            .iter()
+            .all(|item| logic::terminal_status(item.status))
+        {
+            return None;
+        }
+        let proofs: Vec<logic::RunProof> = self
+            .queue
+            .iter()
+            .filter_map(|item| {
+                let record = self.store.created_load(&item.id)?;
+                let needs: usize = record.unknown.iter().map(|(_, need)| *need as usize).sum();
+                Some(logic::RunProof {
+                    complete: record.complete,
+                    matched: record.floor.saturating_sub(needs),
+                    needs,
+                })
+            })
+            .collect();
+        logic::finish_hint(
+            proofs.len() == self.queue.len(),
+            &proofs,
+            self.view.done,
+            self.view.total,
+            self.view.error.is_some(),
+        )
+    }
+
+    /// Cancels any active engine run, drops the whole queue including the active row, and saves.
+    fn clear_queue(&mut self) {
+        if self.queue_running || self.active_index.is_some() {
+            self.engine.cancel(self.run_id);
+        }
+        self.queue_running = false;
+        self.active_index = None;
+        self.run_started = None;
+        self.queue.clear();
+        self.selected = None;
+        self.outcomes.clear();
+        self.filtered.clear();
+        self.clear_confirm = false;
+        self.set_notice("Queue cleared", false);
+        self.save_state();
+    }
+
     fn drive_queue(&mut self, ctx: &egui::Context) {
         let view = self.engine.snapshot();
         self.view = view.clone();
@@ -969,10 +1023,18 @@ impl App {
                 );
             }
         }
+        let proof_incomplete = self
+            .active_index
+            .and_then(|index| self.queue.get(index))
+            .and_then(|item| self.store.created_load(&item.id))
+            .is_some_and(|record| !record.complete);
         if let Some(index) = self.active_index {
             if let Some(item) = self.queue.get_mut(index) {
                 if view.run_id == self.run_id {
                     item.status = logic::status_from_view(&view);
+                    if !view.live && item.status == QueueStatus::Done && proof_incomplete {
+                        item.status = QueueStatus::Attention;
+                    }
                     item.attention = logic::live_counts(&view).2;
                     if !view.live {
                         item.summary = if view.summary.is_empty() {
@@ -1615,18 +1677,23 @@ impl App {
                             ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
                                 ui.spacing_mut().item_spacing.y = 3.0;
                                 ui.horizontal(|ui| {
-                                    if let Some(texture) = texture {
+                                    let usable = logic::cover_is_ready(
+                                        item.cover.as_deref(),
+                                        texture.is_some(),
+                                    );
+                                    if let Some(texture) = texture.filter(|_| usable) {
                                         ui.add(
                                             egui::Image::from_texture(&texture)
                                                 .fit_to_exact_size(egui::vec2(32.0, 32.0))
                                                 .corner_radius(4),
                                         );
                                     } else {
-                                        small_cover(
+                                        let tile = small_cover(
                                             ui,
-                                            item.name.chars().next().unwrap_or('?'),
+                                            logic::cover_initial(&item.name),
                                             self.accent,
                                         );
+                                        self.region("sidebar_cover_tile", tile);
                                     }
                                     ui.add_space(6.0);
                                     let text_width =
@@ -1702,17 +1769,28 @@ impl App {
                     .iter()
                     .any(|item| item.resumable)
                     .then_some((self.view.done, self.view.total));
-                if let Some(hint) =
-                    logic::hint_for(self.connected(), self.queue.is_empty(), attention, resumed)
-                {
+                let finish = self.finish_proof();
+                if let Some(hint) = logic::hint_for(
+                    self.connected(),
+                    self.queue.is_empty(),
+                    attention,
+                    resumed,
+                    finish.clone(),
+                ) {
                     ui.add_space(4.0);
-                    ui.colored_label(theme::MUTED, hint);
+                    let tone = match logic::hint_tone(finish.as_ref(), attention) {
+                        logic::HintTone::Done => theme::DONE,
+                        logic::HintTone::Attention => theme::ATTENTION,
+                        logic::HintTone::Muted => theme::MUTED,
+                    };
+                    ui.colored_label(tone, hint);
                 }
             });
     }
 
     fn live_panel(&mut self, ctx: &egui::Context) {
         egui::CentralPanel::default().show(ctx, |ui| {
+            self.region("central_rect", ui.available_rect_before_wrap());
             ui.spacing_mut().item_spacing.y = 0.0;
             let Some(index) = self.active_index.or(self.selected).or_else(|| {
                 self.queue
@@ -1774,18 +1852,21 @@ impl App {
                 return;
             }
             ui.horizontal(|ui| {
-                if let Some(url) = item.cover.as_ref() {
-                    if let Some(texture) = self.covers.texture(url).cloned() {
-                        ui.add(
-                            egui::Image::from_texture(&texture)
-                                .fit_to_exact_size(egui::vec2(56.0, 56.0))
-                                .corner_radius(6),
-                        );
-                    } else {
-                        large_cover(ui, item.name.chars().next().unwrap_or('♪'), self.accent);
-                    }
+                let texture = item
+                    .cover
+                    .as_deref()
+                    .and_then(|url| self.covers.texture(url))
+                    .cloned();
+                let usable = logic::cover_is_ready(item.cover.as_deref(), texture.is_some());
+                if let Some(texture) = texture.filter(|_| usable) {
+                    ui.add(
+                        egui::Image::from_texture(&texture)
+                            .fit_to_exact_size(egui::vec2(56.0, 56.0))
+                            .corner_radius(6),
+                    );
                 } else {
-                    large_cover(ui, item.name.chars().next().unwrap_or('♪'), self.accent);
+                    let tile = large_cover(ui, logic::cover_initial(&item.name), self.accent);
+                    self.region("live_cover_tile", tile);
                 }
                 ui.add_space(8.0);
                 ui.vertical(|ui| {
@@ -2020,15 +2101,17 @@ impl App {
                         });
                     }
                     ui.add_space(12.0);
-                    ui.colored_label(theme::MUTED, "Audit tail");
-                    let tail = self.store.log_tail(12);
-                    if tail.is_empty() {
-                        ui.colored_label(theme::FAINT, "no entries yet");
-                    } else {
-                        for line in tail {
-                            ui.colored_label(theme::FAINT, logic::truncate(&line, 44));
+                    let store = &self.store;
+                    ui.collapsing("Audit tail", |ui| {
+                        let tail = store.log_tail(12);
+                        if tail.is_empty() {
+                            ui.colored_label(theme::FAINT, "no entries yet");
+                        } else {
+                            for line in tail {
+                                ui.colored_label(theme::FAINT, logic::truncate(&line, 44));
+                            }
                         }
-                    }
+                    });
                     if !self.reset_confirm {
                         if ui
                             .add_sized([296.0, 36.0], Button::new("Reset transfer").frame(false))
@@ -2110,6 +2193,36 @@ impl App {
                             self.region("primary", response.rect);
                             if response.clicked() {
                                 self.start_queue();
+                            }
+                        }
+                        let decision = logic::clear_queue_decision(
+                            self.queue.is_empty(),
+                            self.queue_running,
+                            self.clear_confirm,
+                        );
+                        let label = match decision {
+                            logic::ClearQueue::Disabled | logic::ClearQueue::Clear => "Clear queue",
+                            logic::ClearQueue::Confirm => "Confirm clear queue",
+                        };
+                        let hover = match decision {
+                            logic::ClearQueue::Disabled => "Queue is empty",
+                            logic::ClearQueue::Confirm => {
+                                "Click again to stop the transfer and clear every row"
+                            }
+                            logic::ClearQueue::Clear => "Remove every playlist from the queue",
+                        };
+                        let mut clear_clicked = false;
+                        ui.add_enabled_ui(decision != logic::ClearQueue::Disabled, |ui| {
+                            clear_clicked = ui
+                                .add_sized([120.0, 36.0], Button::new(label).frame(false))
+                                .on_hover_text(hover)
+                                .clicked();
+                        });
+                        if clear_clicked {
+                            match decision {
+                                logic::ClearQueue::Confirm => self.clear_confirm = true,
+                                logic::ClearQueue::Clear => self.clear_queue(),
+                                logic::ClearQueue::Disabled => {}
                             }
                         }
                         ui.add_space(8.0);
@@ -2233,7 +2346,7 @@ fn brand_mark(ui: &mut egui::Ui, accent: [u8; 3]) -> egui::Rect {
     rect
 }
 
-fn small_cover(ui: &mut egui::Ui, initial: char, accent: [u8; 3]) {
+fn small_cover(ui: &mut egui::Ui, initial: char, accent: [u8; 3]) -> egui::Rect {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(32.0, 32.0), Sense::hover());
     ui.painter()
         .rect_filled(rect, CornerRadius::same(4), theme::RAISED);
@@ -2244,9 +2357,10 @@ fn small_cover(ui: &mut egui::Ui, initial: char, accent: [u8; 3]) {
         FontId::proportional(13.0),
         theme::accent_color(accent),
     );
+    rect
 }
 
-fn large_cover(ui: &mut egui::Ui, initial: char, accent: [u8; 3]) {
+fn large_cover(ui: &mut egui::Ui, initial: char, accent: [u8; 3]) -> egui::Rect {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(56.0, 56.0), Sense::hover());
     ui.painter()
         .rect_filled(rect, CornerRadius::same(6), theme::RAISED);
@@ -2261,6 +2375,7 @@ fn large_cover(ui: &mut egui::Ui, initial: char, accent: [u8; 3]) {
         FontId::proportional(20.0),
         theme::accent_color(accent),
     );
+    rect
 }
 
 pub struct TableColumns {
@@ -2299,24 +2414,15 @@ impl TableColumns {
     }
 }
 
-fn text_cell(
-    ui: &mut egui::Ui,
-    width: f32,
-    height: f32,
-    text: String,
-    color: Color32,
-    hover: &str,
-) {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
-    response.on_hover_text(hover);
-    let limit = ((width / 7.0).floor() as usize).max(4);
-    ui.painter().text(
-        rect.left_center(),
-        Align2::LEFT_CENTER,
-        logic::truncate(&text, limit),
-        FontId::proportional(13.5),
-        color,
-    );
+fn elide_cell(ui: &egui::Ui, text: &str, width: f32, color: Color32) -> String {
+    let font = FontId::proportional(13.5);
+    let measure = |piece: &str| {
+        ui.painter()
+            .layout_no_wrap(piece.to_owned(), font.clone(), color)
+            .size()
+            .x
+    };
+    logic::elide_to_width(text, width.max(1.0), "…", measure)
 }
 
 fn number_cell(ui: &mut egui::Ui, width: f32, height: f32, text: String, color: Color32) {
@@ -2352,15 +2458,18 @@ fn draw_row_cells(
         FontId::monospace(12.0),
         theme::FAINT,
     );
-    let title_limit = ((cols[1] / 7.0).floor() as usize).max(4);
-    ui.painter().text(
-        egui::pos2(x0 + cols[0] + 4.0, y),
+    let title_rect = egui::Rect::from_min_max(
+        egui::pos2(x0 + cols[0] + 4.0, rect.top()),
+        egui::pos2(x0 + cols[0] + cols[1] - 4.0, rect.bottom()),
+    );
+    let title_text = elide_cell(ui, &title, title_rect.width(), theme::INK);
+    ui.painter().with_clip_rect(title_rect).text(
+        title_rect.left_center(),
         Align2::LEFT_CENTER,
-        logic::truncate(&title, title_limit),
+        title_text,
         FontId::proportional(13.5),
         theme::INK,
     );
-    let artist_limit = ((cols[2] / 7.0).floor() as usize).max(4);
     let artist_x = x0 + cols[0] + cols[1] + 10.0;
     let artist_rect = egui::Rect::from_min_max(
         egui::pos2(artist_x, rect.top()),
@@ -2372,10 +2481,11 @@ fn draw_row_cells(
         Sense::hover(),
     )
     .on_hover_text(&artist);
-    ui.painter().text(
-        egui::pos2(artist_x, y),
+    let artist_text = elide_cell(ui, &artist, artist_rect.width(), theme::MUTED);
+    ui.painter().with_clip_rect(artist_rect).text(
+        artist_rect.left_center(),
         Align2::LEFT_CENTER,
-        logic::truncate(&artist, artist_limit),
+        artist_text,
         FontId::proportional(13.5),
         theme::MUTED,
     );
@@ -2771,11 +2881,8 @@ impl App {
                 self.save_state();
             }
         }
+        // egui needs every TopBottomPanel before the CentralPanel or it paints over the centre.
         self.top_bar(ctx);
-        self.sheet(ctx);
-        self.queue_column(ctx);
-        self.live_panel(ctx);
-        self.footer(ctx);
         if let Some(notice) = &self.notice {
             egui::TopBottomPanel::bottom("notice")
                 .exact_height(24.0)
@@ -2788,10 +2895,19 @@ impl App {
                     ui.colored_label(tone, logic::truncate(notice, 100));
                 });
         }
+        self.footer(ctx);
+        self.sheet(ctx);
+        self.queue_column(ctx);
+        self.live_panel(ctx);
     }
 }
 
 impl App {
+    #[cfg(test)]
+    pub fn test_hint_colors() -> (Color32, Color32, Color32) {
+        (theme::MUTED, theme::DONE, theme::ATTENTION)
+    }
+
     #[cfg(test)]
     pub fn test_queue_len(&self) -> usize {
         self.queue.len()
