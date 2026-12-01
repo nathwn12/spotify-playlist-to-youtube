@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -16,12 +16,16 @@ struct YtState {
     entries: Vec<String>,
     reads: usize,
     adds: usize,
+    renamed_once: HashSet<String>,
 }
 
 struct FakeYt {
     state: Mutex<YtState>,
     candidates: HashMap<String, Vec<Candidate>>,
     renames: HashMap<String, String>,
+    rename_first: HashMap<String, String>,
+    drops: HashSet<String>,
+    extra_copy: bool,
 }
 
 impl FakeYt {
@@ -57,12 +61,21 @@ impl YtApi for FakeYt {
         ids: &[String],
     ) -> Result<CreateReply> {
         let mut st = self.state.lock().unwrap();
-        let mut entries: Vec<String> = ids
-            .iter()
-            .map(|id| self.renames.get(id).cloned().unwrap_or_else(|| id.clone()))
-            .collect();
-        if let Some(first) = entries.first().cloned() {
-            entries.push(first);
+        let mut entries: Vec<String> = Vec::new();
+        for id in ids {
+            if self.drops.contains(id) {
+                continue;
+            }
+            let mapped = match self.rename_first.get(id) {
+                Some(to) if st.renamed_once.insert(id.clone()) => to.clone(),
+                _ => self.renames.get(id).cloned().unwrap_or_else(|| id.clone()),
+            };
+            entries.push(mapped);
+        }
+        if self.extra_copy {
+            if let Some(first) = entries.first().cloned() {
+                entries.push(first);
+            }
         }
         st.entries = entries;
         Ok(CreateReply {
@@ -188,7 +201,7 @@ fn setup(ghost: bool) -> (Arc<FakeYt>, Arc<FakeStore>, Arc<Engine>) {
                     title: tracks[i].title.clone(),
                     artist: tracks[i].artist.clone(),
                     album: tracks[i].album.clone(),
-                    duration_s: Some(175),
+                    duration_s: Some(179),
                 });
             }
         }
@@ -200,6 +213,9 @@ fn setup(ghost: bool) -> (Arc<FakeYt>, Arc<FakeStore>, Arc<Engine>) {
         state: Mutex::new(YtState::default()),
         candidates,
         renames,
+        rename_first: HashMap::new(),
+        drops: HashSet::new(),
+        extra_copy: true,
     });
     let store = Arc::new(FakeStore::default());
     let playlist = Playlist {
@@ -216,6 +232,58 @@ fn setup(ghost: bool) -> (Arc<FakeYt>, Arc<FakeStore>, Arc<Engine>) {
     );
     engine.set_pace(Duration::ZERO, Duration::ZERO, Duration::ZERO);
     (yt, store, engine)
+}
+
+fn setup_case(
+    tracks: Vec<Track>,
+    candidates: HashMap<String, Vec<Candidate>>,
+    renames: HashMap<String, String>,
+    rename_first: HashMap<String, String>,
+    drops: HashSet<String>,
+) -> (Arc<FakeYt>, Arc<FakeStore>, Arc<Engine>) {
+    let yt = Arc::new(FakeYt {
+        state: Mutex::new(YtState::default()),
+        candidates,
+        renames,
+        rename_first,
+        drops,
+        extra_copy: false,
+    });
+    let store = Arc::new(FakeStore::default());
+    let total = tracks.len();
+    let playlist = Playlist {
+        id: "sp".into(),
+        name: "Case list".into(),
+        cover: None,
+        total,
+        tracks,
+    };
+    let engine = Engine::new(
+        store.clone(),
+        yt.clone(),
+        Arc::new(FakeSpotify { playlist }),
+    );
+    engine.set_pace(Duration::ZERO, Duration::ZERO, Duration::ZERO);
+    (yt, store, engine)
+}
+
+fn cand(id: &str, title: &str, artist: &str, seconds: u32) -> Candidate {
+    Candidate {
+        video_id: id.to_string(),
+        title: title.to_string(),
+        artist: artist.to_string(),
+        album: "Test Album".into(),
+        duration_s: Some(seconds),
+    }
+}
+
+fn track(title: &str, artist: &str) -> Track {
+    Track {
+        title: title.to_string(),
+        artist: artist.to_string(),
+        album: "Test Album".into(),
+        duration_ms: 180_000,
+    }
 }
 
 fn start(engine: &Engine) -> u64 {
@@ -361,4 +429,134 @@ fn created_record_keeps_its_original_field_set_and_legacy_records_load() {
             "missing legacy field {key}"
         );
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_remastered_doubt_is_not_cleared_by_a_plain_extra() {
+    let plain = track("Echoes", "Pink Floyd");
+    let remastered = track("Echoes (Remastered)", "Pink Floyd");
+    let plain_id = "vplain00001";
+    let remaster_id = "vremast0001";
+    let extra = "xplain00001";
+    let mut candidates = HashMap::new();
+    for q in matching::queries(&plain) {
+        candidates.insert(
+            q,
+            vec![
+                cand(plain_id, &plain.title, &plain.artist, 180),
+                cand(extra, &plain.title, &plain.artist, 180),
+            ],
+        );
+    }
+    for q in matching::queries(&remastered) {
+        candidates.insert(
+            q,
+            vec![
+                cand(remaster_id, &remastered.title, &remastered.artist, 180),
+                cand(extra, &plain.title, &plain.artist, 180),
+            ],
+        );
+    }
+    let mut renames = HashMap::new();
+    renames.insert(plain_id.to_string(), extra.to_string());
+    let mut drops = HashSet::new();
+    drops.insert(remaster_id.to_string());
+    let (_yt, store, engine) = setup_case(
+        vec![remastered, plain],
+        candidates,
+        renames,
+        HashMap::new(),
+        drops,
+    );
+    start(&engine);
+    wait_idle(&engine).await;
+
+    let rec = store.created_load("sp").unwrap();
+    assert!(
+        rec.unknown.iter().any(|(id, _)| id == remaster_id),
+        "a plain copy is not proof of a remastered copy: {:?}",
+        rec.unknown
+    );
+    assert!(
+        !rec.unknown.iter().any(|(id, _)| id == plain_id),
+        "the plain extra does prove the plain copy"
+    );
+    assert!(
+        !rec.complete,
+        "the unresolved remaster keeps the run incomplete"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_partial_artist_match_is_not_proof() {
+    let song = track("Echoes", "Pink Floyd");
+    let planned = "vpink000001";
+    let extra = "xpink000001";
+    let mut candidates = HashMap::new();
+    for q in matching::queries(&song) {
+        candidates.insert(
+            q,
+            vec![
+                cand(planned, &song.title, &song.artist, 180),
+                cand(extra, &song.title, "Pink", 180),
+            ],
+        );
+    }
+    let mut renames = HashMap::new();
+    renames.insert(planned.to_string(), extra.to_string());
+    let (_yt, store, engine) = setup_case(
+        vec![song],
+        candidates,
+        renames,
+        HashMap::new(),
+        HashSet::new(),
+    );
+    start(&engine);
+    wait_idle(&engine).await;
+
+    let rec = store.created_load("sp").unwrap();
+    assert_eq!(
+        rec.unknown,
+        vec![(planned.to_string(), 1)],
+        "artist similarity of 0.5 is not identity"
+    );
+    assert!(!rec.complete);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn duplicate_plan_id_keeps_exact_attribution_precedence() {
+    let song = track("Echoes", "Pink Floyd");
+    let planned = "vdup0000001";
+    let extra = "xdup0000001";
+    let mut candidates = HashMap::new();
+    for q in matching::queries(&song) {
+        candidates.insert(
+            q,
+            vec![
+                cand(planned, &song.title, &song.artist, 180),
+                cand(extra, &song.title, &song.artist, 179),
+            ],
+        );
+    }
+    let mut rename_first = HashMap::new();
+    rename_first.insert(planned.to_string(), extra.to_string());
+    let (yt, store, engine) = setup_case(
+        vec![song.clone(), song],
+        candidates,
+        HashMap::new(),
+        rename_first,
+        HashSet::new(),
+    );
+    start(&engine);
+    wait_idle(&engine).await;
+
+    let rec = store.created_load("sp").unwrap();
+    assert_eq!(rec.plan, vec![planned.to_string(), planned.to_string()]);
+    assert!(
+        rec.unknown.is_empty(),
+        "one exact copy and one renamed copy prove both slots: {:?}",
+        rec.unknown
+    );
+    assert!(rec.complete);
+    assert_eq!(yt.add_count(), 0);
 }

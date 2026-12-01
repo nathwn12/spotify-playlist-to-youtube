@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -596,7 +596,68 @@ impl Engine {
         at == plan.len()
     }
 
-    // YouTube can save a copy under a different id than search returned.
+    // A complete read can name an id the plan did not carry; accept it only
+    // when a fresh search identifies that id as this track.
+    fn identity_text(s: &str) -> String {
+        let folded = matching::ascii_fold(&matching::casefold(s));
+        folded.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    fn identity_proves(track: &Track, cand: &Candidate) -> bool {
+        if track.title.trim().is_empty()
+            || track.artist.trim().is_empty()
+            || cand.video_id.is_empty()
+            || cand.title.is_empty()
+            || cand.artist.is_empty()
+        {
+            return false;
+        }
+        let want_title = Self::identity_text(&track.title);
+        let have_title = Self::identity_text(&cand.title);
+        if want_title.is_empty() || want_title != have_title {
+            return false;
+        }
+        let want_artist = Self::identity_text(&track.artist);
+        let have_artist = Self::identity_text(&cand.artist);
+        if want_artist.is_empty() || want_artist != have_artist {
+            return false;
+        }
+        if track.duration_ms > 0 {
+            if let Some(secs) = cand.duration_s {
+                let diff = (i64::from(secs) * 1000 - track.duration_ms as i64).abs();
+                if diff > 2_000 {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    fn unique_proofs(mut proofs: Vec<(usize, String)>) -> Vec<(usize, String)> {
+        proofs.sort();
+        proofs.dedup();
+        let mut by_extra: HashMap<String, Vec<usize>> = HashMap::new();
+        for (slot, id) in &proofs {
+            by_extra.entry(id.clone()).or_default().push(*slot);
+        }
+        let mut by_slot: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+        for (id, slots) in by_extra {
+            if slots.len() != 1 {
+                continue;
+            }
+            by_slot.entry(slots[0]).or_default().push(id);
+        }
+        let mut out = Vec::new();
+        for (slot, mut ids) in by_slot {
+            ids.sort();
+            ids.dedup();
+            if ids.len() == 1 {
+                out.push((slot, ids.remove(0)));
+            }
+        }
+        out
+    }
+
     async fn reconcile(
         &self,
         rec: &mut Created,
@@ -628,9 +689,10 @@ impl Engine {
             return settled;
         }
         let planned: HashSet<&str> = plan.iter().map(String::as_str).collect();
-        let extras: Vec<&String> = entries
+        let extras: Vec<String> = entries
             .iter()
             .filter(|id| !planned.contains(id.as_str()))
+            .cloned()
             .collect();
         if extras.is_empty() {
             return settled;
@@ -652,7 +714,7 @@ impl Engine {
                     .unwrap_or_default()
             })
             .collect();
-        let mut used: HashSet<String> = HashSet::new();
+        let mut proofs: Vec<(usize, String)> = Vec::new();
         for (page, chunk) in queries.chunks(SEARCH_BATCH).enumerate() {
             self.await_cooldown().await;
             self.paced_sleep(self.pace.search(), &self.pace.search_sleeps)
@@ -665,26 +727,17 @@ impl Engine {
                 let Ok(cands) = reply else {
                     continue;
                 };
-                let pool: Vec<Candidate> = cands
-                    .into_iter()
-                    .filter(|c| {
-                        !c.video_id.is_empty()
-                            && extras.iter().any(|e| *e == &c.video_id)
-                            && !used.contains(&c.video_id)
-                    })
-                    .collect();
-                if pool.is_empty() {
-                    continue;
+                for cand in cands {
+                    if extras.contains(&cand.video_id) && Self::identity_proves(track, &cand) {
+                        proofs.push((*slot, cand.video_id.clone()));
+                    }
                 }
-                let candidate = match matching::decide(track, &pool) {
-                    Decision::Matched { candidate, .. } => candidate,
-                    Decision::Skipped { .. } => continue,
-                };
-                used.insert(candidate.video_id.clone());
-                Self::thaw(rec, &plan[*slot]);
-                self.set_slot(*slot, Outcome::Added, "");
-                settled.insert(*slot);
             }
+        }
+        for (slot, _) in Self::unique_proofs(proofs) {
+            Self::thaw(rec, &plan[slot]);
+            self.set_slot(slot, Outcome::Added, "");
+            settled.insert(slot);
         }
         settled
     }
@@ -1966,6 +2019,72 @@ mod tests {
                 Privacy::Private,
             )
             .unwrap()
+    }
+
+    #[test]
+    fn identity_proof_is_exact_on_version_artist_and_duration() {
+        let track = Track {
+            title: "Echoes".into(),
+            artist: "Pink Floyd".into(),
+            album: String::new(),
+            duration_ms: 180_000,
+        };
+        let cand = Candidate {
+            video_id: "x".into(),
+            title: "Echoes".into(),
+            artist: "Pink Floyd".into(),
+            album: String::new(),
+            duration_s: Some(180),
+        };
+        assert!(Engine::identity_proves(&track, &cand));
+        let mut other = cand.clone();
+        other.title = "Echoes (Remastered)".into();
+        assert!(
+            !Engine::identity_proves(&track, &other),
+            "version tags must match"
+        );
+        let mut other = cand.clone();
+        other.artist = "Pink".into();
+        assert!(
+            !Engine::identity_proves(&track, &other),
+            "artist must be equal"
+        );
+        let mut other = cand.clone();
+        other.duration_s = Some(183);
+        assert!(
+            !Engine::identity_proves(&track, &other),
+            "duration window is two seconds"
+        );
+        let mut other = cand.clone();
+        other.duration_s = Some(179);
+        assert!(Engine::identity_proves(&track, &other));
+        let cjk = Track {
+            title: "日本".into(),
+            ..track.clone()
+        };
+        let mut other = cand;
+        other.title = "花".into();
+        assert!(
+            !Engine::identity_proves(&cjk, &other),
+            "an empty fold cannot prove two different titles"
+        );
+    }
+
+    #[test]
+    fn a_shared_extra_or_a_shared_doubt_proves_nothing() {
+        let p = |slot: usize, id: &str| (slot, id.to_string());
+        assert_eq!(
+            Engine::unique_proofs(vec![p(0, "x"), p(1, "y")]),
+            vec![p(0, "x"), p(1, "y")]
+        );
+        assert!(
+            Engine::unique_proofs(vec![p(0, "x"), p(1, "x")]).is_empty(),
+            "one extra claimable by two doubts clears neither"
+        );
+        assert!(
+            Engine::unique_proofs(vec![p(0, "x"), p(0, "y")]).is_empty(),
+            "one doubt claimable by two extras clears neither"
+        );
     }
 
     #[test]
