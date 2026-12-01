@@ -30,7 +30,10 @@ use crate::model::{
 };
 
 const SITE: &str = "yt";
-const DESIGN_SIZE: (u32, u32) = (760, 600);
+pub const DEFAULT_SIZE: (u32, u32) = (1024, 720);
+pub const MIN_SIZE: (u32, u32) = (860, 520);
+pub const MAX_VISIBLE_ROWS: usize = 40;
+const DESIGN_SIZE: (u32, u32) = DEFAULT_SIZE;
 const DEMO_URL: &str = "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M";
 
 struct Reply {
@@ -222,12 +225,20 @@ pub struct App {
     run_started: Option<Instant>,
     view: RunView,
     sheet_open: bool,
+    fresh_start: bool,
+    forced_sheet_open: bool,
     #[cfg(test)]
     test_image_clipboard: bool,
     window_size: (u32, u32),
     requested_size: (u32, u32),
     user_resized: bool,
     last_size_change: Option<Instant>,
+    #[cfg(test)]
+    drawn_cards: usize,
+    #[cfg(test)]
+    cover_requests: usize,
+    #[cfg(test)]
+    rendered_totals: Vec<usize>,
 
     accent_from: [u8; 3],
     accent_target: [u8; 3],
@@ -249,6 +260,10 @@ pub struct App {
     copied_note: Option<String>,
     last_title: String,
     pub regions: HashMap<String, egui::Rect>,
+}
+
+pub fn initial_sheet_open(saved: &Persisted, settings: &Settings) -> bool {
+    logic::opens_settings_on_start(saved, settings)
 }
 
 fn viewport_icon() -> Option<egui::IconData> {
@@ -277,7 +292,7 @@ pub fn run() -> eframe::Result<()> {
     let restore_size = logic::window_size_for(saved.width, saved.height, saved.window_custom, None);
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([restore_size.0 as f32, restore_size.1 as f32])
-        .with_min_inner_size([620.0, 460.0])
+        .with_min_inner_size([MIN_SIZE.0 as f32, MIN_SIZE.1 as f32])
         .with_title("sp2yt");
     if let Some(icon) = viewport_icon() {
         viewport = viewport.with_icon(icon);
@@ -326,6 +341,7 @@ pub fn run() -> eframe::Result<()> {
             let engine = backends::make_engine(store.clone(), yt.clone(), spotify.clone());
             engine.set_runtime(rt.handle().clone());
             let settings = store.settings();
+            let sheet_open = initial_sheet_open(&saved, &settings);
             let cookie = store.vault_get(SITE).unwrap_or_default();
             let cookie_summary = Some(logic::cookie_summary(cookie.as_str()));
             let (reply_tx, replies) = mpsc::channel();
@@ -360,7 +376,7 @@ pub fn run() -> eframe::Result<()> {
                 saved_expires_at: 0,
                 undo: None,
                 settings: settings.clone(),
-                watch_folder: settings.watch_folder.unwrap_or_default(),
+                watch_folder: settings.watch_folder.clone().unwrap_or_default(),
                 notice: None,
                 notice_failed: false,
                 reset_confirm: false,
@@ -375,13 +391,21 @@ pub fn run() -> eframe::Result<()> {
                 run_id: 0,
                 run_started: None,
                 view: RunView::default(),
-                sheet_open: saved.advanced,
+                sheet_open,
                 #[cfg(test)]
                 test_image_clipboard: false,
                 window_size: restore_size,
                 requested_size: restore_size,
                 user_resized: false,
                 last_size_change: None,
+                fresh_start: !saved.seen,
+                forced_sheet_open: sheet_open && !saved.seen,
+                #[cfg(test)]
+                drawn_cards: 0,
+                #[cfg(test)]
+                cover_requests: 0,
+                #[cfg(test)]
+                rendered_totals: Vec::new(),
                 accent_from: theme::FALLBACK_ACCENT,
                 accent_target: theme::FALLBACK_ACCENT,
                 accent: theme::FALLBACK_ACCENT,
@@ -406,6 +430,7 @@ pub fn run() -> eframe::Result<()> {
                 .queue
                 .iter()
                 .filter_map(|item| item.cover.clone())
+                .take(24)
                 .collect();
             for url in cover_urls {
                 app.covers.preload(&cc.egui_ctx, &url);
@@ -505,6 +530,14 @@ impl App {
             requested_size: DESIGN_SIZE,
             user_resized: false,
             last_size_change: None,
+            fresh_start: false,
+            forced_sheet_open: false,
+            #[cfg(test)]
+            drawn_cards: 0,
+            #[cfg(test)]
+            cover_requests: 0,
+            #[cfg(test)]
+            rendered_totals: Vec::new(),
             accent_from: theme::FALLBACK_ACCENT,
             accent_target: theme::FALLBACK_ACCENT,
             accent: theme::FALLBACK_ACCENT,
@@ -535,15 +568,39 @@ impl App {
         Persisted {
             version: PERSIST_VERSION,
             queue: self.queue.clone(),
-            advanced: self.sheet_open,
+            advanced: if self.forced_sheet_open {
+                false
+            } else {
+                self.sheet_open
+            },
             width: self.window_size.0,
             height: self.window_size.1,
             window_custom: self.user_resized,
+            seen: true,
+        }
+    }
+
+    fn footer_counts(&self) -> (usize, usize) {
+        if self.run_id != 0 || self.view.run_id != 0 || self.view.total > 0 {
+            (self.view.done, self.view.total)
+        } else {
+            let done = self
+                .queue
+                .iter()
+                .filter(|item| item.status == QueueStatus::Done)
+                .count();
+            (done, self.queue.len())
         }
     }
 
     fn save_state(&self) {
         backends::save_persisted(&self.state());
+    }
+
+    fn set_sheet(&mut self, open: bool) {
+        self.sheet_open = open;
+        self.forced_sheet_open = false;
+        self.save_state();
     }
 
     fn check_cookie(&mut self, cookie: String, _source: String) {
@@ -1197,6 +1254,14 @@ impl App {
         }
     }
 
+    fn request_cover(&mut self, url: &str) {
+        #[cfg(test)]
+        {
+            self.cover_requests += 1;
+        }
+        self.covers.request(url);
+    }
+
     fn update_accent(&mut self) {
         let url = self
             .active_index
@@ -1347,8 +1412,7 @@ impl App {
                 logic::KeyAction::Start => self.start_queue(),
                 logic::KeyAction::Cancel => {
                     if self.sheet_open {
-                        self.sheet_open = false;
-                        self.save_state();
+                        self.set_sheet(false);
                     } else if self.queue_running {
                         self.cancel_queue();
                     } else {
@@ -1428,11 +1492,10 @@ impl App {
                     ui.add_space(8.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
-                            .add_sized([30.0, 30.0], Button::new("⚙").frame(false))
+                            .add_sized([theme::HIT, theme::HIT], Button::new("⚙").frame(false))
                             .clicked()
                         {
-                            self.sheet_open = !self.sheet_open;
-                            self.save_state();
+                            self.set_sheet(!self.sheet_open);
                         }
                     });
                 });
@@ -1482,11 +1545,26 @@ impl App {
                     ui.colored_label(theme::MUTED, logic::MSG_QUEUE_HINT);
                     return;
                 }
-                egui::ScrollArea::vertical()
-                    .id_salt("queue")
-                    .show(ui, |ui| {
-                        for index in 0..self.queue.len() {
+                egui::ScrollArea::vertical().id_salt("queue").show_rows(
+                    ui,
+                    60.0,
+                    self.queue.len(),
+                    |ui, range| {
+                        let Some(bounds) =
+                            logic::capped_window_bounds(&range, self.queue.len(), MAX_VISIBLE_ROWS)
+                        else {
+                            return;
+                        };
+                        for index in bounds {
                             let item = self.queue[index].clone();
+                            let shown_total = item.total;
+                            #[cfg(test)]
+                            {
+                                self.rendered_totals.push(shown_total);
+                            }
+                            if let Some(url) = item.cover.as_deref() {
+                                self.request_cover(url);
+                            }
                             let texture = item
                                 .cover
                                 .as_ref()
@@ -1495,6 +1573,10 @@ impl App {
                             let (rect, response) =
                                 ui.allocate_exact_size(egui::vec2(220.0, 56.0), Sense::click());
                             self.region("card", rect);
+                            #[cfg(test)]
+                            {
+                                self.drawn_cards += 1;
+                            }
                             ui.painter()
                                 .rect_filled(rect, CornerRadius::same(6), theme::SURFACE);
                             let ring = if self.selected == Some(index) {
@@ -1576,7 +1658,7 @@ impl App {
                                                     theme::FAINT,
                                                     format!(
                                                         "{} tracks",
-                                                        logic::group_digits(item.total)
+                                                        logic::group_digits(shown_total)
                                                     ),
                                                 );
                                             }
@@ -1584,10 +1666,10 @@ impl App {
                                     );
                                     ui.add_space(6.0);
                                     if self.selected == Some(index) || response.hovered() {
-                                        let size = egui::vec2(24.0, 24.0);
+                                        let size = egui::vec2(32.0, 32.0);
                                         let origin = egui::pos2(
-                                            inner.right() - 24.0,
-                                            inner.center().y - 12.0,
+                                            inner.right() - 32.0,
+                                            inner.center().y - 16.0,
                                         );
                                         let remove_rect = egui::Rect::from_min_size(origin, size);
                                         if self.active_index == Some(index) {
@@ -1612,22 +1694,20 @@ impl App {
                             });
                             ui.add_space(4.0);
                         }
-                        let attention = logic::live_counts(&self.view).2;
-                        let resumed = self
-                            .queue
-                            .iter()
-                            .any(|item| item.resumable)
-                            .then_some((self.view.done, self.view.total));
-                        if let Some(hint) = logic::hint_for(
-                            self.connected(),
-                            self.queue.is_empty(),
-                            attention,
-                            resumed,
-                        ) {
-                            ui.add_space(4.0);
-                            ui.colored_label(theme::MUTED, hint);
-                        }
-                    });
+                    },
+                );
+                let attention = logic::live_counts(&self.view).2;
+                let resumed = self
+                    .queue
+                    .iter()
+                    .any(|item| item.resumable)
+                    .then_some((self.view.done, self.view.total));
+                if let Some(hint) =
+                    logic::hint_for(self.connected(), self.queue.is_empty(), attention, resumed)
+                {
+                    ui.add_space(4.0);
+                    ui.colored_label(theme::MUTED, hint);
+                }
             });
     }
 
@@ -1681,7 +1761,9 @@ impl App {
                     .auto_shrink([false, false]);
                 let step = theme::ROW_HEIGHT - ui.spacing().item_spacing.y;
                 area.show_rows(ui, step, preview.len(), |ui, range| {
-                    let Some(bounds) = logic::window_bounds(&range, preview.len()) else {
+                    let Some(bounds) =
+                        logic::capped_window_bounds(&range, preview.len(), MAX_VISIBLE_ROWS)
+                    else {
                         return;
                     };
                     for slot in bounds {
@@ -1748,7 +1830,9 @@ impl App {
             }
             let step = theme::ROW_HEIGHT - ui.spacing().item_spacing.y;
             let output = area.show_rows(ui, step, self.filtered.len(), |ui, range| {
-                let Some(bounds) = logic::window_bounds(&range, self.filtered.len()) else {
+                let Some(bounds) =
+                    logic::capped_window_bounds(&range, self.filtered.len(), MAX_VISIBLE_ROWS)
+                else {
                     return;
                 };
                 for slot in bounds {
@@ -1781,11 +1865,10 @@ impl App {
                     let title = ui.colored_label(theme::INK, RichText::new(title_text).strong());
                     self.region("sheet_title", title.rect);
                     if ui
-                        .add_sized([30.0, 30.0], Button::new("×").frame(false))
+                        .add_sized([theme::HIT, theme::HIT], Button::new("×").frame(false))
                         .clicked()
                     {
-                        self.sheet_open = false;
-                        self.save_state();
+                        self.set_sheet(false);
                     }
                 });
                 if self.connected() {
@@ -1825,10 +1908,10 @@ impl App {
                                 .truncate(),
                         );
                         ui.horizontal(|ui| {
-                            if ui.add_sized([72.0, 30.0], Button::new("Use")).clicked() {
+                            if ui.add_sized([72.0, 36.0], Button::new("Use")).clicked() {
                                 self.apply_offer(&offer);
                             }
-                            if ui.add_sized([72.0, 30.0], Button::new("Dismiss")).clicked() {
+                            if ui.add_sized([72.0, 36.0], Button::new("Dismiss")).clicked() {
                                 self.dismiss_offer();
                             }
                         });
@@ -1855,14 +1938,14 @@ impl App {
                     }
                     if has_cookie
                         && ui
-                            .add_sized([296.0, 30.0], Button::new("Remove").frame(false))
+                            .add_sized([296.0, 36.0], Button::new("Remove").frame(false))
                             .clicked()
                     {
                         self.disconnect();
                     }
                     if self.undo.is_some()
                         && ui
-                            .add_sized([296.0, 30.0], Button::new("Undo adoption").frame(false))
+                            .add_sized([296.0, 36.0], Button::new("Undo adoption").frame(false))
                             .clicked()
                     {
                         self.undo_adopt();
@@ -1924,7 +2007,7 @@ impl App {
                                 }
                                 if ui
                                     .add_sized(
-                                        [chip_width, 32.0],
+                                        [chip_width, 36.0],
                                         Button::new(logic::Filter(index).label())
                                             .selected(index == self.filter),
                                     )
@@ -1948,14 +2031,14 @@ impl App {
                     }
                     if !self.reset_confirm {
                         if ui
-                            .add_sized([296.0, 32.0], Button::new("Reset transfer").frame(false))
+                            .add_sized([296.0, 36.0], Button::new("Reset transfer").frame(false))
                             .clicked()
                         {
                             self.reset_confirm = true;
                         }
                     } else if ui
                         .add_sized(
-                            [296.0, 32.0],
+                            [296.0, 36.0],
                             Button::new("Confirm: delete queue and stop transfer").frame(false),
                         )
                         .clicked()
@@ -1973,153 +2056,101 @@ impl App {
     }
 
     fn footer(&mut self, ctx: &egui::Context) {
-        let sheet_width = self
-            .regions
-            .get("sheet")
-            .map(|rect| rect.width())
-            .unwrap_or(0.0);
         egui::TopBottomPanel::bottom("footer")
-            .exact_height(40.0)
+            .exact_height(66.0)
+            .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 3)))
             .show(ctx, |ui| {
                 self.region("footer_rect", ui.available_rect_before_wrap());
-                let footer_width = ui.available_width();
-                let trailing_width = (footer_width - 186.0).max(100.0);
-                let compact = trailing_width < 200.0;
-                ui.allocate_ui_with_layout(
-                    egui::vec2(footer_width, 40.0),
-                    Layout::left_to_right(Align::Center),
-                    |ui| {
-                        ui.horizontal_centered(|ui| {
-                            let mut reason: Option<String> = None;
-                            if self.queue_running {
-                                if ui
-                                    .add_sized(
-                                        [180.0, 36.0],
-                                        Button::new("Cancel").fill(theme::FAILED),
-                                    )
-                                    .clicked()
-                                {
-                                    self.cancel_queue();
-                                }
-                            } else {
-                                let count = self
-                                    .queue
-                                    .iter()
-                                    .filter(|item| item.status == QueueStatus::Queued)
-                                    .count()
-                                    + if self.active_index.is_some() { 1 } else { 0 };
-                                let label = format!(
-                                    "Transfer {} playlist{}",
-                                    count,
-                                    if count == 1 { "" } else { "s" }
-                                );
-                                let ready = count > 0 && self.connected();
-                                if ready {
-                                    let primary = Button::new(
-                                        RichText::new(label).strong().color(theme::INK),
-                                    )
-                                    .fill(theme::accent_color(self.accent));
-                                    let response = ui.add_sized([180.0, 36.0], primary);
-                                    self.region("primary", response.rect);
-                                    if response.clicked() {
-                                        self.start_queue();
-                                    }
-                                } else {
-                                    let button = Button::new(
-                                        RichText::new(label).color(theme::INK),
-                                    )
-                                    .stroke(Stroke::new(1.5_f32, theme::accent_color(self.accent)));
-                                    let response = ui.add_sized([180.0, 36.0], button);
-                                    self.region("primary", response.rect);
-                                    if response.clicked() {
-                                        self.start_queue();
-                                    }
-                                    reason = Some(if !self.connected() {
-                                        "Connect YouTube Music to transfer".to_owned()
-                                    } else {
-                                        "Add a playlist to the queue".to_owned()
-                                    });
-                                }
+                let width = ui.available_width();
+                let mut reason: Option<String> = None;
+                let mut open_sheet = false;
+                let mut focus_add = false;
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.horizontal(|ui| {
+                        if self.queue_running {
+                            if ui
+                                .add_sized([180.0, 36.0], Button::new("Cancel").fill(theme::FAILED))
+                                .clicked()
+                            {
+                                self.cancel_queue();
                             }
-                            let note = self.copied_note.clone();
-                            let done = self
+                        } else {
+                            let count = self
                                 .queue
                                 .iter()
-                                .filter(|item| item.status == QueueStatus::Done)
-                                .count();
-                            let total = self.queue.len();
-                            let connected = self.connected();
-                            let mut open_sheet = false;
-                            let mut focus_add = false;
-                            ui.allocate_ui_with_layout(
-                                egui::vec2(trailing_width, 40.0),
-                                Layout::right_to_left(Align::Center),
-                                |ui| {
-                                    if let Some(note) = note {
-                                        ui.colored_label(theme::MUTED, note);
-                                    }
-                                    if !compact {
-                                        let counter = ui.add(egui::Label::new(
-                                            RichText::new(format!("{} of {} done", done, total))
-                                                .monospace()
-                                                .color(theme::MUTED),
-                                        ));
-                                        self.region("counter", counter.rect);
-                                    }
-                                    if let Some(reason) = reason.filter(|_| !compact) {
-                                        ui.add_space(12.0);
-                                        let reason_width = (trailing_width - 96.0).max(60.0);
-                                        let reason_response = ui.add_sized(
-                                            [reason_width, 24.0],
-                                            Button::new(RichText::new(reason).color(theme::MUTED))
-                                                .wrap_mode(eframe::egui::TextWrapMode::Wrap)
-                                                .frame(false),
-                                        );
-                                        self.region("reason", reason_response.rect);
-                                        if reason_response.clicked() {
-                                            if connected {
-                                                focus_add = true;
-                                            } else {
-                                                open_sheet = true;
-                                            }
-                                        }
-                                        ui.add_space(4.0);
-                                        let (dot, _) = ui.allocate_exact_size(
-                                            egui::vec2(8.0, 8.0),
-                                            Sense::hover(),
-                                        );
-                                        ui.painter().circle_filled(dot.center(), 4.0, theme::MUTED);
-                                    }
-                                    ui.add_space(12.0);
-                                },
+                                .filter(|item| item.status == QueueStatus::Queued)
+                                .count()
+                                + if self.active_index.is_some() { 1 } else { 0 };
+                            let label = format!(
+                                "Transfer {} playlist{}",
+                                count,
+                                if count == 1 { "" } else { "s" }
                             );
-                            if open_sheet {
-                                self.sheet_open = true;
+                            let ready = count > 0 && self.connected();
+                            let response = if ready {
+                                ui.add_sized(
+                                    [180.0, 36.0],
+                                    Button::new(RichText::new(label).strong().color(theme::INK))
+                                        .fill(theme::accent_color(self.accent)),
+                                )
+                            } else {
+                                reason = Some(if self.connected() {
+                                    "Add a playlist to the queue".to_owned()
+                                } else {
+                                    "Connect YouTube Music to transfer".to_owned()
+                                });
+                                ui.add_sized(
+                                    [180.0, 36.0],
+                                    Button::new(RichText::new(label).color(theme::INK)).stroke(
+                                        Stroke::new(1.5_f32, theme::accent_color(self.accent)),
+                                    ),
+                                )
+                            };
+                            self.region("primary", response.rect);
+                            if response.clicked() {
+                                self.start_queue();
                             }
-                            if focus_add {
-                                self.focus_add = true;
+                        }
+                        ui.add_space(8.0);
+                        if width >= 280.0 {
+                            let (done, total) = self.footer_counts();
+                            let counter = ui.add(egui::Label::new(
+                                RichText::new(format!("{} of {} done", done, total))
+                                    .monospace()
+                                    .color(theme::MUTED),
+                            ));
+                            self.region("counter", counter.rect);
+                        }
+                        if width >= 520.0 {
+                            ui.add_space(12.0);
+                            ui.colored_label(theme::MUTED, logic::MSG_FOOTER_LEGEND);
+                        }
+                    });
+                    if let Some(reason) = reason {
+                        ui.add_space(2.0);
+                        let response = ui.add_sized(
+                            [width.max(80.0), 18.0],
+                            Button::new(RichText::new(reason.clone()).color(theme::MUTED))
+                                .wrap_mode(eframe::egui::TextWrapMode::Wrap)
+                                .frame(false),
+                        );
+                        self.region("reason", response.rect);
+                        let response = response.on_hover_text(reason);
+                        if response.clicked() {
+                            if self.connected() {
+                                focus_add = true;
+                            } else {
+                                open_sheet = true;
                             }
-                        })
-                    },
-                );
-                if let (Some(primary), Some(reason)) =
-                    (self.regions.get("primary"), self.regions.get("reason"))
-                {
-                    let left = primary.right() + 8.0;
-                    let right = reason.left() - 8.0;
-                    if right > left + 120.0 {
-                        let legend = Rect::from_min_max(
-                            egui::pos2(left, reason.min.y),
-                            egui::pos2(right, reason.max.y),
-                        );
-                        ui.painter().text(
-                            legend.center(),
-                            Align2::CENTER_CENTER,
-                            logic::MSG_FOOTER_LEGEND,
-                            FontId::proportional(11.0),
-                            theme::MUTED,
-                        );
+                        }
                     }
+                });
+                if open_sheet {
+                    self.set_sheet(true);
+                }
+                if focus_add {
+                    self.focus_add = true;
                 }
             });
     }
@@ -2241,12 +2272,14 @@ pub struct TableColumns {
 }
 
 pub fn table_columns(width: f32) -> TableColumns {
-    let padding = 12.0_f32;
-    let number = 44.0_f32;
-    let glyph = 20.0_f32;
-    let available = (width - padding * 2.0 - number - glyph).max(120.0);
-    let artist = (available * 0.38).max(120.0);
-    let track = (available - artist).max(80.0);
+    let (padding, number, glyph, artist_floor, track_floor) = if width < 360.0 {
+        (8.0, 32.0, 14.0, 64.0, 64.0)
+    } else {
+        (12.0, 44.0, 20.0, 120.0, 80.0)
+    };
+    let available = (width - padding * 2.0 - number - glyph).max(artist_floor + track_floor);
+    let artist = (available * 0.38).max(artist_floor);
+    let track = (available - artist).max(track_floor);
     TableColumns {
         number,
         track,
@@ -2432,8 +2465,109 @@ fn manifest_row(ui: &mut egui::Ui, row: &Row, accent: [u8; 3], landing: Option<I
 
 impl App {
     #[cfg(test)]
+    pub fn test_app_with_start(
+        store: SharedStore,
+        yt: SharedYt,
+        spotify: SharedSpotify,
+        engine: Arc<dyn TransferControl>,
+        rt: Arc<tokio::runtime::Runtime>,
+        saved: Persisted,
+        settings: Settings,
+    ) -> Self {
+        let mut app = Self::test_app(store, yt, spotify, engine, rt);
+        app.settings = settings.clone();
+        app.watch_folder = settings.watch_folder.clone().unwrap_or_default();
+        app.queue = saved.queue.clone();
+        app.sheet_open = initial_sheet_open(&saved, &settings);
+        app.fresh_start = !saved.seen;
+        app.forced_sheet_open = app.sheet_open && !saved.seen;
+        app
+    }
+
+    #[cfg(test)]
+    pub fn test_state(&self) -> Persisted {
+        self.state()
+    }
+
+    #[cfg(test)]
+    pub fn test_seed_queue(&mut self, count: usize) {
+        for index in 0..count {
+            self.queue.push(logic::QueueItem {
+                url: format!("https://open.spotify.com/playlist/{index}"),
+                id: format!("fixture-{index}"),
+                name: format!("Playlist {index}"),
+                cover: None,
+                total: 12,
+                status: logic::QueueStatus::Queued,
+                summary: String::new(),
+                attention: 0,
+                ready: false,
+                resumable: false,
+                preview_tracks: Vec::new(),
+            });
+        }
+    }
+
+    #[cfg(test)]
+    pub fn test_drawn_cards(&self) -> usize {
+        self.drawn_cards
+    }
+
+    #[cfg(test)]
+    pub fn test_cover_requests(&self) -> usize {
+        self.cover_requests
+    }
+
+    #[cfg(test)]
+    pub fn test_rendered_card_totals(&self) -> Vec<usize> {
+        self.rendered_totals.clone()
+    }
+
+    #[cfg(test)]
+    pub fn test_footer_counts(&self) -> (usize, usize) {
+        self.footer_counts()
+    }
+
+    #[cfg(test)]
+    pub fn test_set_totals(&mut self, totals: &[usize]) {
+        for (index, total) in totals.iter().enumerate() {
+            if let Some(item) = self.queue.get_mut(index) {
+                item.total = *total;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn test_live_numbers(&self) -> (usize, usize, usize, usize, String) {
+        let queued = self
+            .queue
+            .iter()
+            .filter(|item| item.status == logic::QueueStatus::Queued)
+            .count();
+        let done = self
+            .queue
+            .iter()
+            .filter(|item| item.status == logic::QueueStatus::Done)
+            .count();
+        let track_total = self
+            .active_index
+            .and_then(|index| self.queue.get(index))
+            .or_else(|| self.queue.first())
+            .map(|item| item.total)
+            .unwrap_or(0);
+        (
+            queued,
+            done,
+            self.queue.len(),
+            track_total,
+            logic::format_progress(self.view.done, self.view.total),
+        )
+    }
+
+    #[cfg(test)]
     pub fn test_set_sheet(&mut self, open: bool) {
         self.sheet_open = open;
+        self.forced_sheet_open = false;
     }
 
     #[cfg(test)]
@@ -2444,6 +2578,12 @@ impl App {
     #[cfg(test)]
     pub fn test_draw(&mut self, ctx: &egui::Context) {
         self.regions.clear();
+        #[cfg(test)]
+        {
+            self.drawn_cards = 0;
+            self.cover_requests = 0;
+            self.rendered_totals.clear();
+        }
         self.draw(ctx);
     }
 
@@ -2558,6 +2698,10 @@ impl App {
                 self.requested_size.1,
                 self.ready.as_millis()
             ));
+            if self.fresh_start {
+                self.save_state();
+                self.fresh_start = false;
+            }
             if crate::smoke_mode() {
                 ctx.send_viewport_cmd(ViewportCommand::Close);
                 return;
@@ -2596,20 +2740,22 @@ impl App {
             self.success_banner = None;
         }
         self.covers.poll(ctx);
-        let urls: Vec<String> = self
-            .queue
-            .iter()
-            .filter_map(|item| item.cover.clone())
-            .collect();
-        for url in urls {
-            self.covers.request(&url);
+        if let Some(url) = self
+            .active_index
+            .and_then(|index| self.queue.get(index))
+            .and_then(|item| item.cover.clone())
+        {
+            self.request_cover(&url);
         }
         self.drive_queue(ctx);
         self.update_accent();
         self.poll_engine(ctx);
 
         let size = ctx.screen_rect().size();
-        let observed = (size.x.max(620.0) as u32, size.y.max(460.0) as u32);
+        let observed = (
+            size.x.max(MIN_SIZE.0 as f32) as u32,
+            size.y.max(MIN_SIZE.1 as f32) as u32,
+        );
         let delta = |a: u32, b: u32| a.abs_diff(b);
         if delta(observed.0, self.requested_size.0) > 4
             || delta(observed.1, self.requested_size.1) > 4

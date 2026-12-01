@@ -217,11 +217,9 @@ fn assert_case(width: f32, height: f32, sheet: bool) {
         "primary",
     ];
     if sheet {
-        names.extend(["chips", "sheet_title"]);
-        if width >= 1000.0 {
-            names.extend(["reason", "counter"]);
-        }
-    } else if width >= 760.0 {
+        names.extend(["chips", "sheet_title", "privacy"]);
+    }
+    if width >= ui::MIN_SIZE.0 as f32 {
         names.extend(["reason", "counter"]);
     }
     for name in &names {
@@ -273,13 +271,13 @@ fn assert_case(width: f32, height: f32, sheet: bool) {
 }
 
 #[test]
-fn layout_reflow_620x460_sheet_closed() {
-    assert_case(620.0, 460.0, false);
+fn layout_reflow_860x520_sheet_closed() {
+    assert_case(ui::MIN_SIZE.0 as f32, ui::MIN_SIZE.1 as f32, false);
 }
 
 #[test]
-fn layout_reflow_620x460_sheet_open() {
-    assert_case(620.0, 460.0, true);
+fn layout_reflow_860x520_sheet_open() {
+    assert_case(ui::MIN_SIZE.0 as f32, ui::MIN_SIZE.1 as f32, true);
 }
 
 #[test]
