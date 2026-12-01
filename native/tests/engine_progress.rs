@@ -23,10 +23,14 @@ struct YtState {
 
 struct FakeYt {
     state: Mutex<YtState>,
-    candidates: HashMap<String, Candidate>,
+    candidates: Mutex<HashMap<String, Candidate>>,
     pause_read_at: AtomicUsize,
     gate: Arc<Semaphore>,
+    pause_add_at: AtomicUsize,
+    add_gate: Arc<Semaphore>,
     cancel_at: AtomicUsize,
+    fail_at: AtomicUsize,
+    fail_msg: Mutex<Option<String>>,
     short_reads: AtomicBool,
     cancel_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     fired: AtomicBool,
@@ -36,14 +40,22 @@ impl FakeYt {
     fn new(candidates: HashMap<String, Candidate>) -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new(YtState::default()),
-            candidates,
+            candidates: Mutex::new(candidates),
             pause_read_at: AtomicUsize::new(usize::MAX),
             gate: Arc::new(Semaphore::new(0)),
+            pause_add_at: AtomicUsize::new(usize::MAX),
+            add_gate: Arc::new(Semaphore::new(0)),
             cancel_at: AtomicUsize::new(usize::MAX),
+            fail_at: AtomicUsize::new(usize::MAX),
+            fail_msg: Mutex::new(None),
             short_reads: AtomicBool::new(false),
             cancel_hook: Mutex::new(None),
             fired: AtomicBool::new(false),
         })
+    }
+
+    fn add_candidates(&self, extra: HashMap<String, Candidate>) {
+        self.candidates.lock().unwrap().extend(extra);
     }
 
     fn set_replies(&self, replies: Vec<AddReply>) {
@@ -60,6 +72,19 @@ impl FakeYt {
 
     fn release_read(&self) {
         self.gate.add_permits(1);
+    }
+
+    fn pause_add(&self, at: usize) {
+        self.pause_add_at.store(at, Ordering::SeqCst);
+    }
+
+    fn release_add(&self) {
+        self.add_gate.add_permits(1);
+    }
+
+    fn arm_failure(&self, at: usize, msg: String) {
+        *self.fail_msg.lock().unwrap() = Some(msg);
+        self.fail_at.store(at, Ordering::SeqCst);
     }
 
     fn short_reads(&self) {
@@ -106,6 +131,8 @@ impl YtApi for FakeYt {
             .map(|q| {
                 Ok(self
                     .candidates
+                    .lock()
+                    .unwrap()
                     .get(&q)
                     .cloned()
                     .into_iter()
@@ -134,6 +161,14 @@ impl YtApi for FakeYt {
     async fn add_one(&self, playlist_id: &str, video_id: &str) -> Result<AddReply> {
         let (count, reply, hook) = {
             let mut st = self.state.lock().unwrap();
+            let failure = if st.add_calls + 1 == self.fail_at.load(Ordering::SeqCst) {
+                self.fail_msg.lock().unwrap().clone()
+            } else {
+                None
+            };
+            if let Some(msg) = failure {
+                return Err(AppError::auth(msg));
+            }
             st.add_calls += 1;
             st.add_log.push(video_id.to_string());
             let reply_value = st.replies.pop_front().unwrap_or(AddReply::Added);
@@ -149,6 +184,9 @@ impl YtApi for FakeYt {
                 self.cancel_hook.lock().unwrap().clone(),
             )
         };
+        if count == self.pause_add_at.load(Ordering::SeqCst) {
+            let _ = self.add_gate.acquire().await;
+        }
         if count == self.cancel_at.load(Ordering::SeqCst)
             && !self.fired.swap(true, Ordering::SeqCst)
         {
@@ -287,6 +325,13 @@ fn fixture(n: usize) -> (Playlist, HashMap<String, Candidate>) {
 
 fn setup(n: usize) -> (Arc<FakeYt>, Arc<FakeStore>, Arc<Engine>) {
     let (playlist, candidates) = fixture(n);
+    setup_with(playlist, candidates)
+}
+
+fn setup_with(
+    playlist: Playlist,
+    candidates: HashMap<String, Candidate>,
+) -> (Arc<FakeYt>, Arc<FakeStore>, Arc<Engine>) {
     let yt = FakeYt::new(candidates);
     let store = Arc::new(FakeStore::default());
     let engine = Engine::new(
@@ -535,11 +580,14 @@ async fn five_thousand_plan_completes_with_short_reads_and_a_throttle() {
     );
     assert!(snap.error.is_none(), "throttling is not a terminal error");
     assert_eq!(snap.phase, "done");
-    let (adds, searches, backoffs, retry_after) = engine.pace_report();
-    assert!(adds >= 4950, "every add was paced");
-    assert!(searches >= 50, "every search batch was paced");
-    assert!(backoffs >= 1, "the throttle caused a backoff");
-    assert_eq!(retry_after, 0, "this fake sent no Retry-After header");
+    let report = engine.pace_report();
+    assert!(report.adds >= 4950, "every add was paced");
+    assert!(report.searches >= 50, "search requests were paced");
+    assert!(report.backoffs >= 1, "the throttle caused a backoff");
+    assert_eq!(
+        report.retry_after, 0,
+        "this fake sent no Retry-After header"
+    );
     assert!(
         snap.summary.contains("added 4998 of 5000"),
         "the summary names the added count"
@@ -632,4 +680,145 @@ fn production_pacing_numbers_are_one_request_per_second() {
     assert_eq!(SEARCH_INTERVAL, Duration::from_secs(1));
     assert_eq!(THROTTLE_BACKOFF, Duration::from_secs(60));
     assert_eq!(YT_PLAYLIST_CAP, 5000);
+}
+
+struct FakeSpotifyDynamic {
+    playlist: Mutex<Playlist>,
+}
+
+#[async_trait::async_trait]
+impl SpotifyApi for FakeSpotifyDynamic {
+    async fn fetch_playlist(&self, _url: &str) -> Result<Playlist> {
+        Ok(self.playlist.lock().unwrap().clone())
+    }
+}
+
+fn setup_dynamic(
+    n: usize,
+) -> (
+    Arc<FakeYt>,
+    Arc<FakeStore>,
+    Arc<Engine>,
+    Arc<FakeSpotifyDynamic>,
+) {
+    let (playlist, candidates) = fixture(n);
+    let yt = FakeYt::new(candidates);
+    let store = Arc::new(FakeStore::default());
+    let spotify = Arc::new(FakeSpotifyDynamic {
+        playlist: Mutex::new(playlist),
+    });
+    let engine = Engine::new(store.clone(), yt.clone(), spotify.clone());
+    engine.set_pace(Duration::ZERO, Duration::ZERO, Duration::ZERO);
+    (yt, store, engine, spotify)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skipped_row_does_not_steal_the_next_rows_add() {
+    let (playlist, mut candidates) = fixture(3);
+    candidates.retain(|_, candidate| candidate.video_id != "vid0");
+    let (_yt, _store, engine) = setup_with(playlist, candidates);
+    start(&engine);
+    wait_idle(&engine).await;
+
+    assert_eq!(engine.rows_page(0, 1)[0].outcome, Outcome::Skipped);
+    assert_eq!(engine.rows_page(1, 1)[0].outcome, Outcome::Added);
+    assert_eq!(engine.rows_page(2, 1)[0].outcome, Outcome::Added);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn search_requests_are_paced_one_by_one() {
+    let n = 60;
+    let (_yt, _store, engine) = setup(n);
+    start(&engine);
+    wait_idle(&engine).await;
+
+    let report = engine.pace_report();
+    assert!(
+        report.searches >= n as u64,
+        "one paced sleep per search request, got {} for {} tracks",
+        report.searches,
+        n
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reads_honour_cooldown_and_pacing() {
+    let n = 60;
+    let (yt, _store, engine) = setup(n);
+    engine.set_pace(
+        Duration::ZERO,
+        Duration::from_millis(1),
+        Duration::from_millis(50),
+    );
+    yt.set_replies(vec![AddReply::Unsure(
+        "add answered HTTP 429 — not resending".into(),
+    )]);
+    Engine::hold_cooldown(Duration::from_millis(20));
+    start(&engine);
+    wait_idle(&engine).await;
+
+    let report = engine.pace_report();
+    assert!(report.reads >= 2, "create and slice reads are paced");
+    assert!(
+        report.cooldown_waits >= 1,
+        "the verify read waited out the throttle cooldown"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn grown_existing_record_is_reused_as_first_shard() {
+    let (yt, store, engine, spotify) = setup_dynamic(60);
+    start(&engine);
+    wait_idle(&engine).await;
+    let original = store.created_load("sp").unwrap();
+    let first_adds = yt.add_count();
+
+    let (grown, more_candidates) = fixture(5001);
+    yt.add_candidates(more_candidates);
+    *spotify.playlist.lock().unwrap() = grown;
+    start(&engine);
+    wait_idle(&engine).await;
+
+    let reused = store.created_load("sp").unwrap();
+    assert_eq!(reused.playlist_id, original.playlist_id, "no second create");
+    assert_eq!(reused.plan.len(), 60, "the old plan stays on its playlist");
+    assert!(reused.complete);
+    let tail = store.created_load("sp#shard1").unwrap();
+    assert_eq!(tail.plan.len(), 4941, "only the tail gets a new playlist");
+    assert_eq!(
+        yt.add_count() - first_adds,
+        4941 - 50,
+        "the proven prefix is never re-added"
+    );
+    assert!(engine.snapshot().summary.contains("across 2 playlists"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shard_two_phase_names_global_row_numbers() {
+    let n = 6000;
+    let (yt, _store, engine) = setup(n);
+    yt.pause_add(4951);
+    start(&engine);
+    wait_for(|| yt.add_count() >= 4951).await;
+
+    let mid = engine.snapshot();
+    assert!(
+        mid.phase.contains("adding 5051–5150 of 6000"),
+        "phase was {}",
+        mid.phase
+    );
+    yt.release_add();
+    wait_idle(&engine).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn terminal_error_shows_the_friendly_text() {
+    let (yt, _store, engine) = setup(60);
+    yt.arm_failure(5, "STATUS_FAILED raw upstream token".into());
+    start(&engine);
+    wait_idle(&engine).await;
+
+    let error = engine.snapshot().error.unwrap_or_default();
+    assert!(error.contains("sign-in has expired"), "error was {}", error);
+    assert!(!error.contains("STATUS_FAILED"), "raw upstream text leaked");
 }

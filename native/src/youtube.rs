@@ -111,16 +111,10 @@ impl Client {
             .and_then(|v| v.to_str().ok())
             .and_then(|s| s.trim().parse::<u64>().ok());
         let text = resp.text().await.map_err(|e| transport_error(&e))?;
-        let text = if status.as_u16() == 429 {
-            format!(
-                "{} Retry-After: {}",
-                text,
-                retry_after
-                    .map(|s| s.to_string())
-                    .unwrap_or_else(|| "unknown".into())
-            )
-        } else {
-            text
+        let text = match retry_after {
+            Some(secs) => format!("{} Retry-After: {}", text, secs),
+            None if status.as_u16() == 429 => format!("{} Retry-After: unknown", text),
+            None => text,
         };
         Ok((status, text))
     }

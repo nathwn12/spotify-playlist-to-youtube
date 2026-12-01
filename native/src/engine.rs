@@ -8,7 +8,7 @@ use crate::model::*;
 
 const CREATE_INLINE_MAX: usize = 50;
 const TRANSFER_SLICE: usize = 100;
-const SEARCH_BATCH: usize = 25;
+const SEARCH_BATCH: usize = 1;
 const SEARCH_WORKERS: usize = 1;
 const SOFT_SEARCH_MAX: usize = 8;
 
@@ -43,6 +43,18 @@ struct Pace {
     search_sleeps: AtomicU64,
     backoffs: AtomicU64,
     retry_after: AtomicU64,
+    read_sleeps: AtomicU64,
+    cooldown_waits: AtomicU64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PaceReport {
+    pub adds: u64,
+    pub searches: u64,
+    pub reads: u64,
+    pub backoffs: u64,
+    pub retry_after: u64,
+    pub cooldown_waits: u64,
 }
 
 impl Pace {
@@ -81,6 +93,7 @@ struct State {
     last: Option<Request>,
     spotify_ids: Vec<String>,
     active_run: u64,
+    shard_offset: usize,
 }
 
 pub struct Engine {
@@ -141,13 +154,34 @@ impl Engine {
             .store(backoff.as_nanos() as u64, Ordering::SeqCst);
     }
 
-    pub fn pace_report(&self) -> (u64, u64, u64, u64) {
-        (
-            self.pace.add_sleeps.load(Ordering::SeqCst),
-            self.pace.search_sleeps.load(Ordering::SeqCst),
-            self.pace.backoffs.load(Ordering::SeqCst),
-            self.pace.retry_after.load(Ordering::SeqCst),
-        )
+    /// Test seam: hold the app-wide cooldown without spending wall time here.
+    pub fn hold_cooldown(duration: Duration) {
+        Self::set_cooldown(duration);
+    }
+
+    pub fn pace_report(&self) -> PaceReport {
+        PaceReport {
+            adds: self.pace.add_sleeps.load(Ordering::SeqCst),
+            searches: self.pace.search_sleeps.load(Ordering::SeqCst),
+            reads: self.pace.read_sleeps.load(Ordering::SeqCst),
+            backoffs: self.pace.backoffs.load(Ordering::SeqCst),
+            retry_after: self.pace.retry_after.load(Ordering::SeqCst),
+            cooldown_waits: self.pace.cooldown_waits.load(Ordering::SeqCst),
+        }
+    }
+
+    async fn await_cooldown(&self) {
+        let wait = Self::cooldown_remaining();
+        if !wait.is_zero() {
+            self.pace.cooldown_waits.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(wait).await;
+        }
+    }
+
+    async fn paced_read(&self) {
+        self.await_cooldown().await;
+        self.paced_sleep(self.pace.search(), &self.pace.read_sleeps)
+            .await;
     }
 
     fn cooldown_remaining() -> Duration {
@@ -329,8 +363,8 @@ impl Engine {
         let mut st = self.lock();
         let slot = st.plan.len();
         st.plan.push(candidate.video_id.clone());
-        if row < st.row_slot.len() {
-            st.row_slot[row] = Some(slot);
+        if slot < st.row_slot.len() {
+            st.row_slot[slot] = Some(row);
         }
         if row < st.rows.len() {
             st.rows[row].outcome = Outcome::Matched;
@@ -403,19 +437,12 @@ impl Engine {
 
     fn verdict_text(err: &AppError) -> String {
         match err.kind {
-            ErrKind::Auth => format!(
-                "Your YouTube sign-in has expired — sign in again and retry. ({})",
-                err.msg
-            ),
-            ErrKind::Source => format!(
-                "The YouTube playlist is no longer available — check your library. ({})",
-                err.msg
-            ),
+            ErrKind::Auth => "Your YouTube sign-in has expired — sign in again and retry".into(),
+            ErrKind::Source => {
+                "The YouTube playlist is no longer available — check your library".into()
+            }
             ErrKind::User => err.msg.clone(),
-            _ => format!(
-                "YouTube refused the transfer: {} — check your sign-in and retry",
-                err.msg
-            ),
+            _ => "YouTube refused the transfer — check your sign-in and retry".into(),
         }
     }
 
@@ -548,10 +575,7 @@ impl Engine {
         while !pending.is_empty() {
             let mut next: Vec<(usize, usize)> = Vec::new();
             for chunk in pending.chunks(SEARCH_BATCH) {
-                let cool = Self::cooldown_remaining();
-                if !cool.is_zero() {
-                    tokio::time::sleep(cool).await;
-                }
+                self.await_cooldown().await;
                 self.paced_sleep(self.pace.search(), &self.pace.search_sleeps)
                     .await;
                 let queries: Vec<String> = chunk
@@ -656,8 +680,9 @@ impl Engine {
                 break;
             }
             let chunk = &todo[at..(at + TRANSFER_SLICE).min(todo.len())];
-            let first = chunk[0] + 1;
-            let last = chunk[chunk.len() - 1] + 1;
+            let shard_offset = self.lock().shard_offset;
+            let first = shard_offset + chunk[0] + 1;
+            let last = shard_offset + chunk[chunk.len() - 1] + 1;
             let add_phase = format!("adding {}–{} of {}", first, last, total);
             self.phase(&add_phase);
             let before = seen.clone();
@@ -678,10 +703,7 @@ impl Engine {
                     );
                     break;
                 }
-                let cool = Self::cooldown_remaining();
-                if !cool.is_zero() {
-                    tokio::time::sleep(cool).await;
-                }
+                self.await_cooldown().await;
                 self.paced_sleep(self.pace.add(), &self.pace.add_sleeps)
                     .await;
                 let id = plan[slot].clone();
@@ -777,6 +799,7 @@ impl Engine {
                 break;
             }
             self.phase("checking what YouTube saved");
+            self.paced_read().await;
             match self.yt.read_playlist(&rec.playlist_id).await {
                 Ok(read) => {
                     *entries = read.entries;
@@ -994,6 +1017,7 @@ impl Engine {
             let _ = self.yt.set_cover(&rec.playlist_id, url).await;
         }
         self.phase("checking what YouTube saved");
+        self.paced_read().await;
         let read = self.yt.read_playlist(&rec.playlist_id).await;
         let (entries, complete) = match read {
             Ok(r) => (r.entries, r.complete),
@@ -1077,6 +1101,7 @@ impl Engine {
             st.view.title = title.to_string();
         }
         self.phase("checking what YouTube saved");
+        self.paced_read().await;
         let read = self.yt.read_playlist(&rec.playlist_id).await;
         let (entries, complete) = match read {
             Ok(r) => (r.entries, r.complete),
@@ -1134,7 +1159,15 @@ impl Engine {
             st.view.live = false;
             st.view.phase = "done".to_string();
             if let Err(e) = &result {
-                st.view.error = Some(e.msg.clone());
+                let shown = if matches!(
+                    e.kind,
+                    ErrKind::Auth | ErrKind::Write | ErrKind::Source | ErrKind::User
+                ) {
+                    Self::verdict_text(e)
+                } else {
+                    e.msg.clone()
+                };
+                st.view.error = Some(shown.clone());
                 for i in 0..st.rows.len() {
                     if matches!(
                         st.rows[i].outcome,
@@ -1143,14 +1176,14 @@ impl Engine {
                         let outcome = st.rows[i].outcome.clone();
                         Self::count(&mut st.counts, &outcome, -1);
                         st.rows[i].outcome = Outcome::NotSent;
-                        st.rows[i].reason = format!("stopped: {}", e.msg);
+                        st.rows[i].reason = format!("stopped: {}", shown);
                         Self::count(&mut st.counts, &Outcome::NotSent, 1);
                         st.view.done += 1;
                     }
                 }
                 st.view.counts = st.counts;
                 if st.view.summary.is_empty() {
-                    st.view.summary = format!("stopped: {}", e.msg);
+                    st.view.summary = format!("stopped: {}", shown);
                 }
             }
             st.version += 1;
@@ -1224,21 +1257,61 @@ impl Engine {
         if self.unreadable(&spotify_id) {
             return Err(AppError::unknown("a record for this playlist could not be read — nothing was created or changed; keep the record and check the playlist by hand"));
         }
-        let shard_count = plan.len().div_ceil(YT_PLAYLIST_CAP);
-        let keys: Vec<String> = (0..shard_count)
-            .map(|i| {
-                if shard_count == 1 {
-                    spotify_id.clone()
-                } else {
-                    format!("{}#shard{}", spotify_id, i + 1)
-                }
+        let preserved = self
+            .store
+            .created_load(&spotify_id)
+            .filter(|rec| {
+                !rec.plan.is_empty()
+                    && rec.plan.len() <= plan.len()
+                    && rec.plan.as_slice() == &plan[..rec.plan.len()]
             })
-            .collect();
-        self.lock().spotify_ids.extend(keys.iter().cloned());
+            .map(|rec| rec.plan.len())
+            .unwrap_or(0);
+        let shard_specs: Vec<(String, usize, usize, String, usize)> = if preserved > 0 {
+            let tail = plan.len() - preserved;
+            let count = tail.div_ceil(YT_PLAYLIST_CAP);
+            let mut specs = vec![(spotify_id.clone(), 0, preserved, title.clone(), 0)];
+            for i in 0..count {
+                let start = preserved + i * YT_PLAYLIST_CAP;
+                specs.push((
+                    format!("{}#shard{}", spotify_id, i + 1),
+                    start,
+                    (start + YT_PLAYLIST_CAP).min(plan.len()),
+                    format!("{} {}/{}", title, i + 2, count + 1),
+                    start,
+                ));
+            }
+            specs
+        } else {
+            let count = plan.len().div_ceil(YT_PLAYLIST_CAP);
+            (0..count)
+                .map(|i| {
+                    let start = i * YT_PLAYLIST_CAP;
+                    (
+                        if count == 1 {
+                            spotify_id.clone()
+                        } else {
+                            format!("{}#shard{}", spotify_id, i + 1)
+                        },
+                        start,
+                        (start + YT_PLAYLIST_CAP).min(plan.len()),
+                        if count == 1 {
+                            title.clone()
+                        } else {
+                            format!("{} {}/{}", title, i + 1, count)
+                        },
+                        start,
+                    )
+                })
+                .collect()
+        };
+        self.lock()
+            .spotify_ids
+            .extend(shard_specs.iter().map(|spec| spec.0.clone()));
         let mut links: Vec<String> = Vec::new();
-        for (i, key) in keys.iter().enumerate() {
-            let start = i * YT_PLAYLIST_CAP;
-            let end = (start + YT_PLAYLIST_CAP).min(plan.len());
+        for (key, start, end, shard_title, offset) in shard_specs.iter() {
+            let start = *start;
+            let end = *end;
             if self.cancel.load(Ordering::SeqCst) {
                 self.mark_rows_not_sent(
                     start,
@@ -1251,15 +1324,14 @@ impl Engine {
             {
                 let mut st = self.lock();
                 st.plan = part.to_vec();
-                for slot in 0..part.len() {
-                    st.row_slot[slot] = Some(start + slot);
+                st.shard_offset = *offset;
+                if *offset > 0 {
+                    for slot in 0..part.len() {
+                        st.row_slot[slot] = Some(start + slot);
+                    }
                 }
             }
-            let shard_title = if shard_count == 1 {
-                title.clone()
-            } else {
-                format!("{} {}/{}", title, i + 1, shard_count)
-            };
+            let shard_title = shard_title.clone();
             let result = match self.store.created_load(key) {
                 Some(mut rec) => self.resume(&mut rec, part, &shard_title, run_id).await,
                 None => {
@@ -1267,7 +1339,7 @@ impl Engine {
                         key,
                         &shard_title,
                         req.privacy,
-                        if i == 0 {
+                        if start == 0 {
                             playlist.cover.as_deref()
                         } else {
                             None
@@ -1294,12 +1366,12 @@ impl Engine {
                 }
             }
         }
-        if shard_count > 1 {
+        if shard_specs.len() > 1 {
             let mut st = self.lock();
             st.view.summary = format!(
                 "Saved {} songs across {} playlists: {} · {}",
                 plan.len(),
-                shard_count,
+                shard_specs.len(),
                 links.join("; "),
                 st.view.summary
             );
