@@ -362,15 +362,11 @@ fn title_only_is_not_a_match() {
         .video_id,
         "RealArtist1"
     );
-    assert_eq!(
-        matched(decide(
-            &track("Hello", "Adele", 295000),
-            &[cand("DurOnly0001", "Hello", "Curator", Some(295))]
-        ))
-        .0
-        .video_id,
-        "DurOnly0001"
-    );
+    let (_, label) = skipped(decide(
+        &track("Hello", "Adele", 295000),
+        &[cand("DurOnly0001", "Hello", "Curator", Some(295))],
+    ));
+    assert_eq!(label, "low confidence");
 }
 
 #[test]
@@ -426,6 +422,63 @@ fn wrong_artist_and_wrong_duration_are_refused() {
         .video_id,
         "GoodArtist1"
     );
+}
+
+#[test]
+fn version_and_artist_variants_never_copy() {
+    let source = track("Neon", "Artist", 180000);
+    for (tag, id) in [
+        ("karaoke", "Karaoke001"),
+        ("instrumental", "Instrum01"),
+        ("acoustic", "Acoustic01"),
+        ("extended", "Extended01"),
+        ("demo", "Demo00001"),
+        ("cover", "Cover00001"),
+        ("live", "Live000001"),
+        ("remix", "Remix00001"),
+    ] {
+        let title = format!("Neon ({tag})");
+        let (reason, label) = skipped(decide(&source, &[cand(id, &title, "Artist", Some(180))]));
+        assert!(
+            reason.contains("no confident match"),
+            "{tag}: {reason} ({label})"
+        );
+    }
+
+    let explicit = track("Neon (Explicit)", "Artist", 180000);
+    let (_, label) = skipped(decide(
+        &explicit,
+        &[cand("Clean0001", "Neon (Clean)", "Artist", Some(180))],
+    ));
+    assert_eq!(label, "version mismatch");
+    let (_, label) = skipped(decide(
+        &source,
+        &[cand("Explicit01", "Neon (Explicit)", "Artist", Some(180))],
+    ));
+    assert_eq!(label, "only versioned");
+
+    let featuring = track("Neon (feat. Guest A)", "Artist", 180000);
+    let (_, label) = skipped(decide(
+        &featuring,
+        &[cand("FtGuest001", "Neon ft. Guest B", "Artist", Some(180))],
+    ));
+    assert_eq!(label, "version mismatch");
+    assert_eq!(
+        matched(decide(
+            &featuring,
+            &[cand("FtSame001", "Neon ft. Guest A", "Artist", Some(180))],
+        ))
+        .0
+        .video_id,
+        "FtSame001"
+    );
+
+    let (reason, label) = skipped(decide(
+        &source,
+        &[cand("WrongArtist", "Neon", "Someone Else", Some(180))],
+    ));
+    assert!(reason.contains("no confident match"), "{reason}");
+    assert_eq!(label, "low confidence");
 }
 
 #[test]

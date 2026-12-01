@@ -296,8 +296,10 @@ pub fn aligned<'a, I: IntoIterator<Item = &'a Candidate>>(
     )
 }
 
+pub const ARTIST_AGREEMENT_MIN: f64 = 0.5;
+
 pub fn supported(s: &Scored<'_>) -> bool {
-    s.a > 0.0 || s.d.is_some_and(|d| d > 0.0)
+    s.a >= ARTIST_AGREEMENT_MIN
 }
 
 pub fn evidence_label(s: &Scored<'_>) -> &'static str {

@@ -291,62 +291,98 @@ fn has_pair(words: &[&str], first: &str, second: &str, second_prefix: bool) -> b
     })
 }
 
-pub fn version_sig(title: &str) -> BTreeSet<&'static str> {
-    let z = sanitize_ascii(&ascii_fold(&version_zones(title).to_lowercase()));
-    let z = if z.is_empty() {
+const VERSION_WORDS: &[&str] = &[
+    "slowed",
+    "super",
+    "ultra",
+    "reverb",
+    "nightcore",
+    "instrumental",
+    "karaoke",
+    "acoustic",
+    "live",
+    "remix",
+    "edit",
+    "extended",
+    "demo",
+    "cover",
+];
+
+const EXPLICIT_WORDS: &[&str] = &["explicit", "clean"];
+
+fn featured_credit(title: &str) -> Option<String> {
+    let nfkc: String = title.nfkc().collect();
+    let folded = casefold(&nfkc);
+    let words: Vec<String> = folded
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_string)
+        .collect();
+    let at = words
+        .iter()
+        .position(|w| w == "feat" || w == "featuring" || w == "ft")?;
+    let credit: Vec<&str> = words[at + 1..]
+        .iter()
+        .map(String::as_str)
+        .take_while(|w| !has_word(VERSION_WORDS, w) && !has_word(EXPLICIT_WORDS, w))
+        .take(4)
+        .collect();
+    if credit.is_empty() {
+        None
+    } else {
+        Some(credit.join(" "))
+    }
+}
+
+pub fn version_sig(title: &str) -> BTreeSet<String> {
+    let zones = sanitize_ascii(&ascii_fold(&version_zones(title).to_lowercase()));
+    let z = if zones.is_empty() {
         sanitize_ascii(&ascii_fold(&title.to_lowercase()))
     } else {
-        z
+        zones.clone()
     };
     let words: Vec<&str> = z.split_whitespace().collect();
-    if words.is_empty() {
-        return BTreeSet::new();
-    }
     let mut sig = BTreeSet::new();
     if has_pair(&words, "sped", "up", false)
         || has_pair(&words, "speed", "up", false)
         || has_word(&words, "spedup")
         || has_word(&words, "speedup")
     {
-        sig.insert("sped up");
+        sig.insert("sped up".to_string());
     }
-    for tag in [
-        "slowed",
-        "super",
-        "ultra",
-        "reverb",
-        "nightcore",
-        "instrumental",
-        "karaoke",
-        "acoustic",
-        "live",
-        "remix",
-        "edit",
-        "extended",
-        "demo",
-        "cover",
-    ] {
+    for tag in VERSION_WORDS {
         if has_word(&words, tag) {
-            sig.insert(tag);
+            sig.insert((*tag).to_string());
+        }
+    }
+    if !zones.is_empty() {
+        let zone_words: Vec<&str> = zones.split_whitespace().collect();
+        for tag in EXPLICIT_WORDS {
+            if has_word(&zone_words, tag) {
+                sig.insert(tag.to_string());
+            }
         }
     }
     if has_word(&words, "8d") || has_pair(&words, "8", "d", false) {
-        sig.insert("8d");
+        sig.insert("8d".to_string());
     }
     if has_pair(&words, "bass", "boost", true) || has_prefix(&words, "bassboost") {
-        sig.insert("bass boosted");
+        sig.insert("bass boosted".to_string());
     }
     if has_prefix(&words, "alternat") {
-        sig.insert("alternative");
+        sig.insert("alternative".to_string());
+    }
+    if let Some(credit) = featured_credit(title) {
+        sig.insert(format!("feat:{credit}"));
     }
     sig
 }
 
-pub fn sig_label(sig: &BTreeSet<&'static str>) -> String {
+pub fn sig_label(sig: &BTreeSet<String>) -> String {
     if sig.is_empty() {
         "plain".to_string()
     } else {
-        sig.iter().copied().collect::<Vec<_>>().join("+")
+        sig.iter().map(String::as_str).collect::<Vec<_>>().join("+")
     }
 }
 
