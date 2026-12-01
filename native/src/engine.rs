@@ -478,6 +478,16 @@ impl Engine {
         rec.unknown.iter().any(|(v, n)| v == id && *n > 0)
     }
 
+    fn thaw(rec: &mut Created, id: &str) {
+        if let Some(at) = rec.unknown.iter().position(|(v, _)| v == id) {
+            if rec.unknown[at].1 <= 1 {
+                rec.unknown.remove(at);
+            } else {
+                rec.unknown[at].1 -= 1;
+            }
+        }
+    }
+
     fn verdict(err: &AppError) -> bool {
         matches!(
             err.kind,
@@ -584,6 +594,99 @@ impl Engine {
             }
         }
         at == plan.len()
+    }
+
+    // YouTube can save a copy under a different id than search returned.
+    async fn reconcile(
+        &self,
+        rec: &mut Created,
+        plan: &[String],
+        entries: &[String],
+    ) -> HashSet<usize> {
+        let mut settled = HashSet::new();
+        let mut available = Self::counts_by_id(entries);
+        let mut missing: Vec<usize> = Vec::new();
+        for (slot, id) in plan.iter().enumerate() {
+            match available.get_mut(id) {
+                Some(n) if *n > 0 => *n -= 1,
+                _ => {
+                    if matches!(
+                        self.slot_outcome(slot),
+                        Some(
+                            Outcome::Pending
+                                | Outcome::Matched
+                                | Outcome::Unverified
+                                | Outcome::Added
+                        )
+                    ) {
+                        missing.push(slot);
+                    }
+                }
+            }
+        }
+        if missing.is_empty() {
+            return settled;
+        }
+        let planned: HashSet<&str> = plan.iter().map(String::as_str).collect();
+        let extras: Vec<&String> = entries
+            .iter()
+            .filter(|id| !planned.contains(id.as_str()))
+            .collect();
+        if extras.is_empty() {
+            return settled;
+        }
+        let pairs: Vec<(usize, Track)> = missing
+            .iter()
+            .filter_map(|&slot| {
+                let st = self.lock();
+                let row = st.row_slot.get(slot).copied().flatten()?;
+                st.rows.get(row).map(|r| (slot, r.track.clone()))
+            })
+            .collect();
+        let queries: Vec<String> = pairs
+            .iter()
+            .map(|(_, track)| {
+                matching::queries(track)
+                    .first()
+                    .cloned()
+                    .unwrap_or_default()
+            })
+            .collect();
+        let mut used: HashSet<String> = HashSet::new();
+        for (page, chunk) in queries.chunks(SEARCH_BATCH).enumerate() {
+            self.await_cooldown().await;
+            self.paced_sleep(self.pace.search(), &self.pace.search_sleeps)
+                .await;
+            let replies = self.yt.search_batch(chunk.to_vec(), SEARCH_WORKERS).await;
+            for (k, reply) in replies.into_iter().enumerate() {
+                let Some((slot, track)) = pairs.get(page * SEARCH_BATCH + k) else {
+                    continue;
+                };
+                let Ok(cands) = reply else {
+                    continue;
+                };
+                let pool: Vec<Candidate> = cands
+                    .into_iter()
+                    .filter(|c| {
+                        !c.video_id.is_empty()
+                            && extras.iter().any(|e| *e == &c.video_id)
+                            && !used.contains(&c.video_id)
+                    })
+                    .collect();
+                if pool.is_empty() {
+                    continue;
+                }
+                let candidate = match matching::decide(track, &pool) {
+                    Decision::Matched { candidate, .. } => candidate,
+                    Decision::Skipped { .. } => continue,
+                };
+                used.insert(candidate.video_id.clone());
+                Self::thaw(rec, &plan[*slot]);
+                self.set_slot(*slot, Outcome::Added, "");
+                settled.insert(*slot);
+            }
+        }
+        settled
     }
 
     pub async fn search_rows(&self, tracks: &[Track]) -> Vec<Row> {
@@ -938,12 +1041,13 @@ impl Engine {
         entries: &[String],
         read_complete: bool,
         repaired: bool,
+        settled: &HashSet<usize>,
     ) -> Result<()> {
         let plan = self.lock().plan.clone();
         let present = Self::attribute(&plan, entries);
         for (slot, landed) in present.iter().enumerate() {
             let current = self.slot_outcome(slot);
-            if *landed {
+            if *landed || settled.contains(&slot) {
                 if !matches!(
                     current,
                     Some(
@@ -986,7 +1090,10 @@ impl Engine {
         st.view.total = st.rows.len();
         st.order_ok = Self::order_preserved(&plan, entries);
         let complete = read_complete
-            && present.iter().all(|v| *v)
+            && present
+                .iter()
+                .enumerate()
+                .all(|(slot, v)| *v || settled.contains(&slot))
             && rec.unknown.is_empty()
             && st.counts.duplicate == 0
             && st.counts.refused == 0
@@ -1118,13 +1225,31 @@ impl Engine {
         self.persist(&rec)?;
         self.publish("checking what YouTube saved", Some(&note));
         if todo.is_empty() {
-            return self.finalize(&mut rec, &entries, complete, false);
+            self.phase("checking what YouTube saved");
+            self.paced_read().await;
+            let (again, again_complete) = match self.yt.read_playlist(&rec.playlist_id).await {
+                Ok(r) => (r.entries, r.complete),
+                Err(_) => (Vec::new(), false),
+            };
+            rec.floor = rec.floor.max(again.len());
+            self.persist(&rec)?;
+            let settled = if again_complete {
+                self.reconcile(&mut rec, plan, &again).await
+            } else {
+                HashSet::new()
+            };
+            return self.finalize(&mut rec, &again, again_complete, false, &settled);
         }
         let mut entries = entries;
         let read_complete = self
             .send_slices(&mut rec, plan, &todo, &mut entries, run_id)
             .await?;
-        self.finalize(&mut rec, &entries, read_complete, false)
+        let settled = if read_complete {
+            self.reconcile(&mut rec, plan, &entries).await
+        } else {
+            HashSet::new()
+        };
+        self.finalize(&mut rec, &entries, read_complete, false, &settled)
     }
 
     async fn resume(
@@ -1179,12 +1304,20 @@ impl Engine {
                 total
             )
         };
+        let mut settled = if complete {
+            self.reconcile(rec, &plan, &entries).await
+        } else {
+            HashSet::new()
+        };
         let have = Self::counts_by_id(&entries);
         rec.unknown
             .retain(|(id, need)| have.get(id).copied().unwrap_or(0) < *need as usize);
         let present = Self::attribute(&plan, &entries);
         let mut todo = Vec::new();
         for (slot, landed) in present.iter().enumerate() {
+            if settled.contains(&slot) {
+                continue;
+            }
             if *landed && !Self::is_frozen(rec, &plan[slot]) {
                 self.set_slot(slot, Outcome::Added, "");
             } else if Self::is_frozen(rec, &plan[slot]) {
@@ -1201,13 +1334,16 @@ impl Engine {
         self.persist(rec)?;
         self.publish("checking what YouTube saved", Some(&note));
         if todo.is_empty() {
-            return self.finalize(rec, &entries, complete, !rec.complete);
+            return self.finalize(rec, &entries, complete, !rec.complete, &settled);
         }
         let mut entries = entries;
         let read_complete = self
             .send_slices(rec, &plan, &todo, &mut entries, run_id)
             .await?;
-        self.finalize(rec, &entries, read_complete, true)
+        if read_complete {
+            settled.extend(self.reconcile(rec, &plan, &entries).await);
+        }
+        self.finalize(rec, &entries, read_complete, true, &settled)
     }
 
     async fn run(self: Arc<Self>, req: Request, run_id: u64) {
