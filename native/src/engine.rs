@@ -3,6 +3,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use unicode_normalization::UnicodeNormalization;
+
 use crate::matching::{self, Decision};
 use crate::model::*;
 
@@ -599,8 +601,12 @@ impl Engine {
     // A complete read can name an id the plan did not carry; accept it only
     // when a fresh search identifies that id as this track.
     fn identity_text(s: &str) -> String {
-        let folded = matching::ascii_fold(&matching::casefold(s));
-        folded.split_whitespace().collect::<Vec<_>>().join(" ")
+        let composed: String = s.nfkc().collect();
+        composed
+            .to_lowercase()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 
     fn identity_proves(track: &Track, cand: &Candidate) -> bool {
@@ -622,15 +628,17 @@ impl Engine {
         if want_artist.is_empty() || want_artist != have_artist {
             return false;
         }
-        if track.duration_ms > 0 {
-            if let Some(secs) = cand.duration_s {
-                let diff = (i64::from(secs) * 1000 - track.duration_ms as i64).abs();
-                if diff > 2_000 {
-                    return false;
-                }
-            }
+        if track.duration_ms == 0 {
+            return false;
         }
-        true
+        let Some(secs) = cand.duration_s else {
+            return false;
+        };
+        if secs == 0 {
+            return false;
+        }
+        let diff = (i64::from(secs) * 1000 - track.duration_ms as i64).abs();
+        diff <= 2_000
     }
 
     fn unique_proofs(mut proofs: Vec<(usize, String)>) -> Vec<(usize, String)> {
@@ -2056,8 +2064,26 @@ mod tests {
             "duration window is two seconds"
         );
         let mut other = cand.clone();
+        other.duration_s = None;
+        assert!(
+            !Engine::identity_proves(&track, &other),
+            "a missing candidate duration is not proof"
+        );
+        let mut other = cand.clone();
+        other.duration_s = Some(0);
+        assert!(
+            !Engine::identity_proves(&track, &other),
+            "zero is absent, not zero seconds"
+        );
+        let mut other = cand.clone();
         other.duration_s = Some(179);
         assert!(Engine::identity_proves(&track, &other));
+        let mut no_duration = track.clone();
+        no_duration.duration_ms = 0;
+        assert!(
+            !Engine::identity_proves(&no_duration, &cand),
+            "a missing source duration is not proof"
+        );
         let cjk = Track {
             title: "日本".into(),
             ..track.clone()
@@ -2066,7 +2092,26 @@ mod tests {
         other.title = "花".into();
         assert!(
             !Engine::identity_proves(&cjk, &other),
-            "an empty fold cannot prove two different titles"
+            "different titles must not match"
+        );
+    }
+
+    #[test]
+    fn identity_text_preserves_distinct_non_ascii() {
+        assert_eq!(Engine::identity_text("Café"), Engine::identity_text("Café"));
+        assert_eq!(Engine::identity_text("Ｔ"), Engine::identity_text("T"));
+        assert_ne!(
+            Engine::identity_text("Björk"),
+            Engine::identity_text("Bjork")
+        );
+        assert_ne!(Engine::identity_text("Café"), Engine::identity_text("Cafe"));
+        assert_ne!(
+            Engine::identity_text("Straße"),
+            Engine::identity_text("Strasse")
+        );
+        assert_ne!(
+            Engine::identity_text("🎵 Echoes"),
+            Engine::identity_text("Echoes")
         );
     }
 

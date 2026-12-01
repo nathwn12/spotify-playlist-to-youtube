@@ -560,3 +560,91 @@ async fn duplicate_plan_id_keeps_exact_attribution_precedence() {
     assert!(rec.complete);
     assert_eq!(yt.add_count(), 0);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_durationless_alternate_clears_nothing() {
+    let song = track("Echoes", "Pink Floyd");
+    let planned = "vdur0000001";
+    let extra = "xdur0000001";
+    let mut candidates = HashMap::new();
+    for q in matching::queries(&song) {
+        candidates.insert(
+            q,
+            vec![
+                cand(planned, &song.title, &song.artist, 180),
+                Candidate {
+                    video_id: extra.to_string(),
+                    title: song.title.clone(),
+                    artist: song.artist.clone(),
+                    album: "Test Album".into(),
+                    duration_s: None,
+                },
+            ],
+        );
+    }
+    let mut renames = HashMap::new();
+    renames.insert(planned.to_string(), extra.to_string());
+    let (_yt, store, engine) = setup_case(
+        vec![song],
+        candidates,
+        renames,
+        HashMap::new(),
+        HashSet::new(),
+    );
+    start(&engine);
+    wait_idle(&engine).await;
+
+    let rec = store.created_load("sp").unwrap();
+    assert_eq!(
+        rec.unknown,
+        vec![(planned.to_string(), 1)],
+        "a search candidate with no duration is not proof"
+    );
+    assert!(!rec.complete);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn folding_must_not_erase_distinct_non_ascii_titles() {
+    let cases = [
+        ("Björk", "Bjork", "Pink Floyd", true),
+        ("Café", "Cafe", "Pink Floyd", true),
+        ("🎵 Echoes", "Echoes", "Pink Floyd", true),
+        ("Café", "Café", "Another Artist", false),
+    ];
+    let mut tracks = Vec::new();
+    let mut candidates = HashMap::new();
+    let mut renames = HashMap::new();
+    for (i, (title, alternate, artist, stays_unknown)) in cases.iter().enumerate() {
+        let song = track(title, artist);
+        let planned = format!("vfold{i:06}");
+        let extra = format!("xfold{i:06}");
+        for q in matching::queries(&song) {
+            candidates.insert(
+                q,
+                vec![
+                    cand(&planned, title, artist, 180),
+                    cand(&extra, alternate, artist, 180),
+                ],
+            );
+        }
+        renames.insert(planned, extra);
+        tracks.push((song, *stays_unknown));
+    }
+    let ids: Vec<String> = (0..cases.len()).map(|i| format!("vfold{i:06}")).collect();
+    let songs: Vec<Track> = tracks.iter().map(|(t, _)| t.clone()).collect();
+    let (_yt, store, engine) =
+        setup_case(songs, candidates, renames, HashMap::new(), HashSet::new());
+    start(&engine);
+    wait_idle(&engine).await;
+
+    let rec = store.created_load("sp").unwrap();
+    for (id, stays_unknown) in ids.iter().zip(tracks.iter().map(|(_, flag)| *flag)) {
+        assert_eq!(
+            rec.unknown.iter().any(|(v, _)| v == id),
+            stays_unknown,
+            "id {id} should stay unknown = {stays_unknown}: {:?}",
+            rec.unknown
+        );
+    }
+    assert!(!rec.complete, "three doubts keep the run incomplete");
+}
