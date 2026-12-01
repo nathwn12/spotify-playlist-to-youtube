@@ -30,6 +30,7 @@ use crate::model::{
 };
 
 const SITE: &str = "yt";
+const PASTE_TEXT_ID: &str = "paste_box_text";
 const DESIGN_SIZE: (u32, u32) = (760, 600);
 const DEMO_URL: &str = "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M";
 
@@ -98,6 +99,9 @@ pub struct App {
     cookie_generation: u64,
     paste: String,
     paste_open: bool,
+    paste_focus_request: bool,
+    paste_use_enabled: bool,
+    paste_error: Option<String>,
     detected: Option<Detected>,
     pending_offer: Option<ClipboardOffer>,
     handled_hash: Option<String>,
@@ -255,6 +259,9 @@ pub fn run() -> eframe::Result<()> {
                 cookie_generation: 0,
                 paste: String::new(),
                 paste_open: false,
+                paste_focus_request: false,
+                paste_use_enabled: false,
+                paste_error: None,
                 detected: None,
                 pending_offer: None,
                 handled_hash: None,
@@ -373,6 +380,9 @@ impl App {
             cookie_generation: 0,
             paste: String::new(),
             paste_open: false,
+            paste_focus_request: false,
+            paste_use_enabled: false,
+            paste_error: None,
             detected: None,
             pending_offer: None,
             handled_hash: None,
@@ -484,6 +494,7 @@ impl App {
         self.cookie_expired = false;
         self.paste_open = false;
         self.paste.clear();
+        self.paste_error = None;
         self.pending_offer = None;
         self.undo = None;
         self.notice = None;
@@ -558,7 +569,7 @@ impl App {
     fn add_link(&mut self, text: &str) {
         if logic::is_cookie_paste(text) {
             self.paste = text.to_owned();
-            self.paste_open = true;
+            self.open_paste_box();
             self.sheet_open = true;
             self.add_text.clear();
             self.add_error = None;
@@ -806,6 +817,7 @@ impl App {
                 self.pending_offer = None;
                 self.paste_open = false;
                 self.paste.clear();
+                self.paste_error = None;
                 self.success_banner =
                     Some((logic::connection_banner(&offer.summary), Instant::now()));
                 self.notice = Some(if offer.source == "clipboard" {
@@ -856,6 +868,55 @@ impl App {
             self.check_cookie(self.cookie.clone(), self.cookie_source.clone());
         }
         self.notice = Some("Adopt undone".to_owned());
+    }
+
+    fn open_paste_box(&mut self) {
+        self.paste_open = true;
+        self.paste_focus_request = true;
+        self.paste_error = None;
+    }
+
+    /// A Ctrl+V must land even before any widget has focus. The event is
+    /// consumed here so a focused TextEdit cannot insert the same text twice.
+    fn handle_paste_events(&mut self, ctx: &egui::Context) {
+        if !self.sheet_open {
+            return;
+        }
+        let mut pasted = None;
+        ctx.input(|input| {
+            for event in &input.events {
+                if let Event::Paste(text) = event {
+                    pasted = Some(text.clone());
+                }
+            }
+        });
+        if let Some(text) = pasted {
+            ctx.input_mut(|input| {
+                input
+                    .events
+                    .retain(|event| !matches!(event, Event::Paste(_)));
+            });
+            self.paste = text;
+            self.open_paste_box();
+            ctx.request_repaint();
+        }
+    }
+
+    fn paste_from_clipboard(&mut self, ctx: &egui::Context) {
+        match backends::clipboard_text() {
+            Some(text) => {
+                self.paste = text;
+                self.open_paste_box();
+                self.notice = None;
+            }
+            None => {
+                self.notice = Some(
+                    "Clipboard is busy or empty — copy the cookie again, then click Paste from clipboard."
+                        .to_owned(),
+                );
+            }
+        }
+        ctx.request_repaint();
     }
 
     /// At most one clipboard read every 700ms while the sheet is open.
@@ -1439,7 +1500,7 @@ impl App {
                     let title = ui.colored_label(theme::INK, RichText::new(title_text).strong());
                     self.region("sheet_title", title.rect);
                     if ui
-                        .add_sized([30.0, 30.0], Button::new("×").frame(false))
+                        .add_sized([30.0, 30.0], Button::new("×").fill(theme::RAISED))
                         .clicked()
                     {
                         self.sheet_open = false;
@@ -1509,12 +1570,16 @@ impl App {
                             }
                             if ui
                                 .add_sized(
-                                    [296.0, 30.0],
-                                    Button::new("Paste cookie text").frame(false),
+                                    [296.0, theme::HIT],
+                                    Button::new("Paste cookie text").fill(theme::RAISED),
                                 )
                                 .clicked()
                             {
-                                self.paste_open = !self.paste_open;
+                                if self.paste_open {
+                                    self.paste_open = false;
+                                } else {
+                                    self.open_paste_box();
+                                }
                             }
                         }
                         CookieStatus::Verified(_)
@@ -1522,15 +1587,18 @@ impl App {
                         | CookieStatus::Failed(_) => {
                             if ui
                                 .add_sized(
-                                    [296.0, 30.0],
-                                    Button::new("Replace cookie").frame(false),
+                                    [296.0, theme::HIT],
+                                    Button::new("Replace cookie").fill(theme::RAISED),
                                 )
                                 .clicked()
                             {
-                                self.paste_open = true;
+                                self.open_paste_box();
                             }
                             if ui
-                                .add_sized([296.0, 30.0], Button::new("Remove cookie").frame(false))
+                                .add_sized(
+                                    [296.0, theme::HIT],
+                                    Button::new("Remove cookie").fill(theme::RAISED),
+                                )
                                 .clicked()
                             {
                                 self.disconnect();
@@ -1539,18 +1607,21 @@ impl App {
                     }
                     if self.undo.is_some()
                         && ui
-                            .add_sized([296.0, 30.0], Button::new("Undo adoption").frame(false))
+                            .add_sized(
+                                [296.0, theme::HIT],
+                                Button::new("Undo adoption").fill(theme::RAISED),
+                            )
                             .clicked()
                     {
                         self.undo_adopt();
                     }
                     if self.paste_open {
-                        self.draw_paste_box(ui);
+                        self.draw_paste_box(ui, ctx);
                     }
                     ui.add_space(12.0);
                     if self.cookie.is_empty() {
                         if let Some(report) = &self.detection_report {
-                            ui.colored_label(theme::FAINT, logic::truncate(report, 64));
+                            ui.colored_label(theme::MUTED, logic::truncate(report, 64));
                         }
                     }
                     ui.colored_label(theme::MUTED, "Privacy");
@@ -1618,7 +1689,10 @@ impl App {
                     }
                     if !self.reset_confirm {
                         if ui
-                            .add_sized([296.0, 32.0], Button::new("Reset transfer").frame(false))
+                            .add_sized(
+                                [296.0, theme::HIT],
+                                Button::new("Reset transfer").fill(theme::RAISED),
+                            )
                             .clicked()
                         {
                             self.reset_confirm = true;
@@ -1626,7 +1700,8 @@ impl App {
                     } else if ui
                         .add_sized(
                             [296.0, 32.0],
-                            Button::new("Confirm: delete queue and stop transfer").frame(false),
+                            Button::new("Confirm: delete queue and stop transfer")
+                                .fill(theme::RAISED),
                         )
                         .clicked()
                     {
@@ -1642,32 +1717,78 @@ impl App {
             });
     }
 
-    /// Fixed three-row viewport: the box geometry never depends on paste length.
-    /// Only the masked summary is drawn, never the raw value.
-    fn draw_paste_box(&mut self, ui: &mut egui::Ui) {
+    fn draw_paste_box(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let width = 296.0f32.min(ui.available_width().max(1.0));
-        let height = 66.0f32;
+        let height = 108.0f32;
         let rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(width, height));
         self.region("paste_box", rect);
         ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
-        let summary = logic::cookie_summary(&self.paste);
+
+        if self.paste_focus_request {
+            ctx.memory_mut(|m| m.request_focus(egui::Id::new(PASTE_TEXT_ID)));
+            self.paste_focus_request = false;
+        }
+        let focused = ctx.memory(|m| m.has_focus(egui::Id::new(PASTE_TEXT_ID)));
+        let border = if focused {
+            theme::accent_color(self.accent)
+        } else {
+            theme::LINE
+        };
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
         egui::ScrollArea::vertical()
-            .id_salt("paste_summary")
+            .id_salt("paste_box_editor")
             .max_height(height)
             .show(&mut child, |ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                for line in summary.lines() {
-                    ui.add(egui::Label::new(RichText::new(line).color(theme::INK)).wrap());
-                }
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.paste)
+                        .id(egui::Id::new(PASTE_TEXT_ID))
+                        .hint_text("Paste your cookie export here, or press Ctrl+V")
+                        .desired_width(width - 8.0)
+                        .frame(true),
+                );
             });
-        if ui
-            .add_sized(
-                [296.0, theme::HIT],
-                Button::new("Use pasted cookie").frame(false),
-            )
-            .clicked()
-        {
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(theme::CONTROL_RADIUS),
+            Stroke::new(1.0_f32, border),
+            StrokeKind::Inside,
+        );
+
+        let summary = logic::cookie_summary(&self.paste);
+        let parsed = summary != logic::CookieSummary::default();
+        self.paste_use_enabled = parsed;
+        self.paste_error = if self.paste.trim().is_empty() || parsed {
+            None
+        } else {
+            Some(logic::error_sentence(
+                crate::model::ErrKind::Parse,
+                "no cookie pairs in the pasted text",
+            ))
+        };
+        if let Some(line) = &self.paste_error {
+            ui.colored_label(theme::FAILED, line);
+        }
+
+        let clipboard = ui.add_sized(
+            [width, theme::HIT],
+            Button::new("Paste from clipboard").fill(theme::RAISED),
+        );
+        self.region("paste_clipboard_button", clipboard.rect);
+        if clipboard.clicked() {
+            self.paste_from_clipboard(ctx);
+        }
+
+        let use_button = Button::new(
+            RichText::new("Use pasted cookie")
+                .strong()
+                .color(theme::INK),
+        )
+        .fill(theme::accent_color(self.accent))
+        .min_size(egui::vec2(width, theme::HIT));
+        let response = ui.add_enabled(parsed, use_button);
+        self.region("use_pasted", response.rect);
+        self.paste_use_enabled = response.enabled();
+        if response.clicked() {
             let paste = self.paste.clone();
             self.connect(paste, "paste");
         }
@@ -2132,8 +2253,28 @@ impl App {
     #[cfg(test)]
     pub fn test_set_paste(&mut self, text: &str) {
         self.paste = text.to_owned();
-        self.paste_open = true;
+        self.open_paste_box();
         self.sheet_open = true;
+    }
+
+    #[cfg(test)]
+    pub fn test_paste_text(&self) -> &str {
+        &self.paste
+    }
+
+    #[cfg(test)]
+    pub fn test_paste_open(&self) -> bool {
+        self.paste_open
+    }
+
+    #[cfg(test)]
+    pub fn test_use_pasted_enabled(&self) -> bool {
+        self.paste_use_enabled
+    }
+
+    #[cfg(test)]
+    pub fn test_paste_error(&self) -> Option<String> {
+        self.paste_error.clone()
     }
 
     #[cfg(test)]
@@ -2211,6 +2352,9 @@ impl App {
         if self.paste_open {
             out.extend(logic::cookie_summary(&self.paste).lines());
         }
+        if let Some(error) = &self.paste_error {
+            out.push(error.clone());
+        }
         if let Some(offer) = &self.pending_offer {
             out.push(logic::offer_line(&offer.summary));
         }
@@ -2252,6 +2396,7 @@ impl App {
             }
         }
         self.handle_keys(ctx);
+        self.handle_paste_events(ctx);
         if self.queue.is_empty() {
             self.selected = None;
         } else if self.selected.is_none() {

@@ -209,13 +209,55 @@ fn make_app() -> (ui::App, Arc<FakeStore>) {
 }
 
 fn draw(app: &mut ui::App) {
+    let _ = draw_with_events(app, Vec::new());
+}
+
+fn run_frame(app: &mut ui::App, ctx: &egui::Context, events: Vec<egui::Event>, time: f64) {
     let window = Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(760.0, 600.0));
     let input = egui::RawInput {
         screen_rect: Some(window),
+        events,
+        time: Some(time),
         ..Default::default()
     };
+    let _ = ctx.run(input, |ctx| app.test_draw(ctx));
+}
+
+fn draw_with_events(app: &mut ui::App, events: Vec<egui::Event>) -> egui::Context {
     let context = egui::Context::default();
-    let _ = context.run(input, |ctx| app.test_draw(ctx));
+    run_frame(app, &context, events, 0.0);
+    context
+}
+
+fn click_at(app: &mut ui::App, rect: Rect) {
+    let context = egui::Context::default();
+    run_frame(app, &context, Vec::new(), 0.0);
+    let center = rect.center();
+    run_frame(
+        app,
+        &context,
+        vec![
+            egui::Event::PointerMoved(center),
+            egui::Event::PointerButton {
+                pos: center,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+        0.01,
+    );
+    run_frame(
+        app,
+        &context,
+        vec![egui::Event::PointerButton {
+            pos: center,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        0.02,
+    );
 }
 
 #[test]
@@ -241,10 +283,117 @@ fn paste_box_geometry_is_identical_for_short_and_30kb_pastes() {
     assert_eq!(short_box, long_box);
     assert_eq!(short_sheet, long_sheet);
     assert!(
-        short_box.height() <= 70.0,
-        "paste box grew: {:?}",
+        (96.0..=120.0).contains(&short_box.height()),
+        "paste box height out of range: {:?}",
         short_box
     );
+    assert!(
+        short_box.width() <= 296.0,
+        "paste box width: {:?}",
+        short_box
+    );
+}
+
+#[test]
+fn ctrl_v_paste_event_lands_text_and_focuses_the_box_without_prior_focus() {
+    let text = export(SECRET);
+    let mut app = make_app().0;
+    app.test_set_sheet(true);
+    assert!(!app.test_paste_open());
+
+    let ctx = draw_with_events(&mut app, vec![egui::Event::Paste(text.clone())]);
+
+    assert_eq!(app.test_paste_text(), text);
+    assert!(app.test_paste_open());
+    assert!(app.regions.contains_key("paste_box"));
+    assert!(
+        ctx.memory(|m| m.has_focus(egui::Id::new("paste_box_text"))),
+        "the editor did not take focus on the first paste"
+    );
+    assert_eq!(
+        app.test_paste_text().matches(SECRET).count(),
+        2,
+        "the paste event was applied twice"
+    );
+    for line in app.test_rendered_text() {
+        assert!(!line.contains(SECRET), "rendered leaked: {line}");
+    }
+
+    let mut closed = make_app().0;
+    let _ = draw_with_events(&mut closed, vec![egui::Event::Paste(text)]);
+    assert_eq!(closed.test_paste_text(), "");
+    assert!(!closed.test_paste_open());
+}
+
+#[test]
+fn paste_from_clipboard_button_sets_raw_text_without_a_parse_gate() {
+    let raw = "not a cookie export at all: @@@".to_owned();
+    let (mut app, store) = make_app();
+    app.test_set_sheet(true);
+    app.test_set_paste("");
+    draw(&mut app);
+    let button = app.regions["paste_clipboard_button"];
+    app.test_set_clipboard(Some(raw.clone()));
+
+    click_at(&mut app, button);
+
+    assert_eq!(app.test_paste_text(), raw);
+    assert!(app.test_paste_open());
+    assert_eq!(
+        *store.set_calls.lock().unwrap(),
+        0,
+        "button must not adopt anything"
+    );
+    draw(&mut app);
+    assert!(
+        app.test_paste_error().is_some(),
+        "unparsable text must be named"
+    );
+}
+
+#[test]
+fn busy_clipboard_reports_a_specific_notice() {
+    let (mut app, _) = make_app();
+    app.test_set_sheet(true);
+    app.test_set_paste("");
+    draw(&mut app);
+    let button = app.regions["paste_clipboard_button"];
+    app.test_set_clipboard(None);
+
+    click_at(&mut app, button);
+
+    assert_eq!(
+        app.test_notice().as_deref(),
+        Some(
+            "Clipboard is busy or empty — copy the cookie again, then click Paste from clipboard."
+        )
+    );
+}
+
+#[test]
+fn unparsable_paste_shows_a_failure_line_and_disables_use() {
+    let mut app = make_app().0;
+    app.test_set_paste("this is not a cookie export");
+    draw(&mut app);
+
+    assert!(!app.test_use_pasted_enabled());
+    let expected = ui::logic::error_sentence(
+        sp2yt::model::ErrKind::Parse,
+        "no cookie pairs in the pasted text",
+    );
+    assert_eq!(app.test_paste_error().as_deref(), Some(expected.as_str()));
+    assert!(
+        app.test_rendered_text()
+            .iter()
+            .any(|line| line == &expected),
+        "failure line was not rendered"
+    );
+
+    let mut valid = make_app().0;
+    valid.test_set_paste(&export(SECRET));
+    draw(&mut valid);
+    assert!(valid.test_use_pasted_enabled());
+    assert!(valid.test_paste_error().is_none());
 }
 
 #[test]
