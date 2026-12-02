@@ -17,8 +17,11 @@ struct State {
     entries: Vec<String>,
     batch_replies: VecDeque<Vec<AddReply>>,
     create_reject: Option<String>,
+    create_lost: bool,
     create_calls: usize,
     view_checked: bool,
+    global_duplicate_batch: Option<usize>,
+    batch_calls: usize,
 }
 
 struct FakeYt {
@@ -61,6 +64,11 @@ impl YtApi for FakeYt {
         let mut st = self.st.lock().unwrap();
         st.create_calls += 1;
         st.events.push(format!("create:{}", ids.len()));
+        if st.create_lost {
+            return Err(AppError::write(
+                "the playlist create's reply was lost (timed out) - no second playlist was made",
+            ));
+        }
         if let Some(msg) = st.create_reject.clone() {
             return Err(AppError::write(msg));
         }
@@ -90,6 +98,14 @@ impl YtApi for FakeYt {
             .batch_replies
             .pop_front()
             .unwrap_or_else(|| vec![AddReply::Added; ids.len()]);
+        if let Some(at) = st.global_duplicate_batch {
+            if st.batch_calls == at {
+                st.batch_calls += 1;
+                let msg = format!("one global duplicate answer for {} ids", ids.len());
+                return Ok(vec![AddReply::Unsure(msg); ids.len()]);
+            }
+        }
+        st.batch_calls += 1;
         assert_eq!(replies.len(), ids.len(), "one status per input id");
         for (id, reply) in ids.iter().zip(replies.iter()) {
             if *reply == AddReply::Added {
@@ -244,7 +260,7 @@ async fn create_then_first_search_then_first_append_then_remaining_searches() {
         .iter()
         .any(|e| e.starts_with("search:"));
     assert!(after, "the remaining searches run after the first append");
-    let want: Vec<String> = (0..25).map(|i| format!("v{i:04}")).collect();
+    let want: Vec<String> = vec!["v0000".to_string()];
     let got = ev[first_add].strip_prefix("add:").unwrap().to_string();
     assert_eq!(got, want.join(","), "first append ids are exact and ordered");
     assert!(
@@ -268,19 +284,23 @@ async fn explicit_create_rejection_has_no_second_create_and_no_search() {
     let st = state.lock().unwrap();
     assert_eq!(st.create_calls, 1, "no second or blind create");
     assert_eq!(st.events, vec!["create:0".to_string()]);
-    assert!(engine.snapshot().error.is_some());
+    let err = engine.snapshot().error.clone().unwrap_or_default();
+    assert!(err.contains("HTTP 403"), "the verdict text must surface: {err}");
+    engine.start(URL.into(), None, Privacy::Private).unwrap();
+    wait_idle(&engine).await;
+    assert_eq!(st.create_calls, 1, "a rejected create is never replayed");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unsure_batch_is_frozen_durably_and_never_sent_twice() {
     let (state, store, engine) = setup();
-    let mut replies = vec![AddReply::Added; 25];
-    replies[3] = AddReply::Unsure("HTTP 429 — not resending".into());
+    let mut replies = vec![AddReply::Added; 1];
+    replies[0] = AddReply::Unsure("HTTP 429 — not resending".into());
     state.lock().unwrap().batch_replies.push_back(replies);
     engine.start(URL.into(), None, Privacy::Private).unwrap();
     wait_idle(&engine).await;
     let first: Vec<String> = state.lock().unwrap().events.clone();
-    let frozen = "v0003";
+    let frozen = "v0000";
     let rec = store.0.lock().unwrap().get("cf070").cloned().unwrap();
     assert!(
         rec.unknown.iter().any(|(id, _)| id == frozen),
@@ -298,4 +318,42 @@ async fn unsure_batch_is_frozen_durably_and_never_sent_twice() {
         first.iter().any(|e| e.starts_with("add:")),
         "the first run did append"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lost_create_reply_is_an_ambiguous_terminal_state_and_never_replayed() {
+    let (state, _store, engine) = setup();
+    state.lock().unwrap().create_lost = true;
+    engine.start(URL.into(), None, Privacy::Private).unwrap();
+    wait_idle(&engine).await;
+    let first_error = engine.snapshot().error.clone().unwrap_or_default();
+    assert!(first_error.contains("reply was lost"), "error was {first_error}");
+    state.lock().unwrap().events.clear();
+    engine.start(URL.into(), None, Privacy::Private).unwrap();
+    wait_idle(&engine).await;
+    let st = state.lock().unwrap();
+    assert_eq!(st.create_calls, 1, "a lost create is never replayed");
+    assert_eq!(st.events, Vec::<String>::new(), "no create, search or append after the ambiguity");
+    assert!(engine.snapshot().error.is_some());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_global_duplicate_answer_never_skips_ninety_nine_ids() {
+    let (state, _store, engine) = setup();
+    state.lock().unwrap().global_duplicate_batch = Some(1);
+    engine.start(URL.into(), None, Privacy::Private).unwrap();
+    wait_idle(&engine).await;
+    let snap = engine.snapshot();
+    assert_eq!(snap.counts.duplicate, 0, "a global duplicate is not many skips");
+    assert_eq!(snap.counts.skipped, 0);
+    let st = state.lock().unwrap();
+    let later = st
+        .events
+        .iter()
+        .filter(|e| e.starts_with("add:"))
+        .nth(1)
+        .unwrap();
+    let ids: Vec<&str> = later.strip_prefix("add:").unwrap().split(',').collect();
+    assert_eq!(ids.len(), 59, "the later append batch carries the remaining ids");
+    assert_eq!(snap.counts.unverified, 59, "every id needs attention, none was skipped");
 }

@@ -10,7 +10,7 @@ use crate::model::*;
 
 const CREATE_INLINE_MAX: usize = 50;
 const TRANSFER_SLICE: usize = 100;
-const SEARCH_BATCH: usize = 25;
+const SEARCH_BATCH: usize = 1;
 const SEARCH_WORKERS: usize = 1;
 const SOFT_SEARCH_MAX: usize = 8;
 
@@ -690,7 +690,10 @@ impl Engine {
                 "The YouTube playlist is no longer available — check your library".into()
             }
             ErrKind::User => err.msg.clone(),
-            _ => "YouTube refused the transfer — check your sign-in and retry".into(),
+            _ => format!(
+                "YouTube refused the transfer — check your sign-in and retry ({})",
+                err.msg
+            ),
         }
     }
 
@@ -1351,15 +1354,21 @@ impl Engine {
         for (slot, landed) in present.iter().enumerate() {
             let current = self.slot_outcome(slot);
             if *landed || settled.contains(&slot) {
-                if !matches!(
-                    current,
-                    Some(
-                        Outcome::Duplicate
-                            | Outcome::Refused
-                            | Outcome::NotSent
-                            | Outcome::Unverified
+                let cleared_by_proof =
+                    settled.contains(&slot) && matches!(current, Some(Outcome::Unverified));
+                let proved_by_read = *landed && !Self::is_frozen(rec, &plan[slot]);
+                if cleared_by_proof
+                    || proved_by_read
+                    || !matches!(
+                        current,
+                        Some(
+                            Outcome::Duplicate
+                                | Outcome::Refused
+                                | Outcome::NotSent
+                                | Outcome::Unverified
+                        )
                     )
-                ) {
+                {
                     self.set_slot(slot, Outcome::Added, "");
                 }
             } else if matches!(current, Some(Outcome::Added)) {
@@ -1742,7 +1751,17 @@ impl Engine {
         self.persist(&rec)?;
         self.requests.fetch_add(1, Ordering::SeqCst);
         let reply = self.yt.create_playlist(title, privacy, &[]).await.map_err(|e| {
-            if Self::verdict(&e) {
+            if e.msg.contains("reply was lost")
+                || matches!(e.kind, ErrKind::Transient | ErrKind::Throttle | ErrKind::Unknown)
+            {
+                AppError::new(
+                    ErrKind::Unknown,
+                    format!(
+                        "the playlist create's outcome is ambiguous — no second create was attempted: {}",
+                        e.msg
+                    ),
+                )
+            } else if Self::verdict(&e) {
                 AppError::new(ErrKind::Write, Self::verdict_text(&e))
             } else {
                 AppError::new(
@@ -1953,6 +1972,14 @@ impl Engine {
         }
         if self.unreadable(&spotify_id) {
             return Err(AppError::unknown("a record for this playlist could not be read — nothing was created or changed; keep the record and check the playlist by hand"));
+        }
+        if let Some(pending) = self.store.created_load(&spotify_id) {
+            if pending.playlist_id.is_empty() {
+                return Err(AppError::new(
+                    ErrKind::Unknown,
+                    "an earlier create for this playlist has no confirmed playlist id — no second create was attempted; check your library by hand",
+                ));
+            }
         }
         if self.store.created_load(&spotify_id).is_none() {
             return self
@@ -2918,25 +2945,26 @@ mod tests {
             .collect();
         assert_eq!(
             pages.len(),
-            1,
-            "one file line per batched search page: {captured:?}"
+            2,
+            "one file line per search page: {captured:?}"
         );
         assert_eq!(
             batches.len(),
-            1,
-            "one file line per add batch: {captured:?}"
+            2,
+            "one file line per paced append batch: {captured:?}"
         );
         assert_eq!(done.len(), 1, "one completion line: {captured:?}");
         assert!(
             pages
                 .iter()
-                .all(|line| line.contains("q=2 ") && line.contains(" hit=0 miss=2 cd=0 r=0")),
+                .all(|line| line.contains("q=1 ") && line.contains(" hit=0 miss=1 cd=0 r=0")),
             "page lines carry the counters: {pages:?}"
         );
         assert!(
-            batches[0].contains("n=2 ") && batches[0].contains(" inline=0"),
-            "create-first append batch: {}",
-            batches[0]
+            batches
+                .iter()
+                .all(|line| line.contains("n=1 ") && line.contains(" inline=0")),
+            "create-first paced append batches: {batches:?}"
         );
         assert!(
             store.logs().is_empty(),
