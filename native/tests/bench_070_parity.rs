@@ -28,6 +28,9 @@ struct FakeYt {
     c: Arc<Counters>,
     lookup: HashMap<String, (usize, Candidate)>,
     entries: Mutex<Vec<String>>,
+    creates: Mutex<Vec<usize>>,
+    slices: Mutex<Vec<usize>>,
+    since_read: AtomicUsize,
 }
 
 #[async_trait]
@@ -44,6 +47,7 @@ impl YtApi for FakeYt {
         out
     }
     async fn create_playlist(&self, title: &str, _privacy: Privacy, ids: &[String]) -> Result<CreateReply> {
+        self.creates.lock().unwrap().push(ids.len());
         let mut entries = self.entries.lock().unwrap();
         for id in ids { if !id.is_empty() { entries.push(id.clone()); } }
         drop(entries);
@@ -52,12 +56,14 @@ impl YtApi for FakeYt {
     async fn add_one(&self, _playlist_id: &str, video_id: &str) -> Result<AddReply> {
         let t = Instant::now();
         self.c.adds.fetch_add(1, Ordering::SeqCst);
+        self.since_read.fetch_add(1, Ordering::SeqCst);
         self.entries.lock().unwrap().push(video_id.to_string());
         self.c.add_ns.fetch_add(t.elapsed().as_nanos() as u64, Ordering::SeqCst);
         Ok(AddReply::Added)
     }
     async fn read_playlist(&self, _playlist_id: &str) -> Result<PlaylistRead> {
         self.c.reads.fetch_add(1, Ordering::SeqCst);
+        self.slices.lock().unwrap().push(self.since_read.swap(0, Ordering::SeqCst));
         Ok(PlaylistRead { playlist_id: "BENCH070".into(), title: "bench".into(), entries: self.entries.lock().unwrap().clone(), complete: true })
     }
     async fn set_cover(&self, _playlist_id: &str, _cover: &str) -> Result<()> { Ok(()) }
@@ -118,7 +124,11 @@ async fn bench_070_parity() {
     for q in keys { inputs.push_str(q); inputs.push('\n'); }
 
     let c = Arc::new(Counters::default());
-    let yt = Arc::new(FakeYt { c: c.clone(), lookup, entries: Mutex::new(Vec::new()) });
+    let yt = Arc::new(FakeYt {
+        c: c.clone(), lookup, entries: Mutex::new(Vec::new()),
+        creates: Mutex::new(Vec::new()), slices: Mutex::new(Vec::new()),
+        since_read: AtomicUsize::new(0),
+    });
     let spotify = Arc::new(FakeSpotify {
         pl: Playlist { id: "bench070".into(), name: "bench 070".into(), cover: None, total: N, tracks: tracks.clone() },
         c: c.clone(),
@@ -132,6 +142,14 @@ async fn bench_070_parity() {
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
     assert!(!engine.snapshot().live, "the bench transfer must finish");
+    let creates = yt.creates.lock().unwrap().clone();
+    let slices = yt.slices.lock().unwrap().clone();
+    let inline_copies: usize = creates.iter().sum();
+    let append_copies = c.adds.load(Ordering::SeqCst);
+    assert_eq!(inline_copies + append_copies, N, "create-inline copies plus observed appends equal the fixture");
+    assert_eq!(store.created_load("bench070").unwrap().plan.len(), N, "the created record plans every copy");
+    assert!(creates.iter().all(|n| *n <= 50), "create carries at most 50 inline ids");
+    assert!(!slices.is_empty() && slices.iter().all(|n| *n <= 100), "no append slice exceeds 100 ids");
 
     let rank_start = Instant::now();
     for (i, t) in tracks.iter().enumerate() {
@@ -149,7 +167,12 @@ async fn bench_070_parity() {
     assert_eq!(snap.counts.skipped, 0, "quality parity: nothing skipped");
     assert_eq!(snap.counts.added, N, "every copy was read back and added");
     assert!(store.created_load("bench070").unwrap().complete, "a complete read proved every copy");
-    assert_eq!(c.adds.load(Ordering::SeqCst), N, "every id was appended once");
+    for i in 0..engine.row_count() {
+        let row = engine.rows_page(i, 1).remove(0);
+        if row.outcome != Outcome::Added {
+            assert!(!row.reason.trim().is_empty(), "row {i} ended {:?} without a reason", row.outcome);
+        }
+    }
     assert!(c.reads.load(Ordering::SeqCst) > 0, "playlist reads happened");
 
     if std::env::var("SP2YT_BENCH").ok().as_deref() != Some("070") { return; }
