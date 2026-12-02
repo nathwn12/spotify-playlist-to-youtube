@@ -271,6 +271,8 @@ pub struct App {
     cover_requests: usize,
     #[cfg(test)]
     rendered_totals: Vec<usize>,
+    #[cfg(test)]
+    primary_ready: bool,
 
     accent_from: [u8; 3],
     accent_target: [u8; 3],
@@ -443,6 +445,8 @@ pub fn run() -> eframe::Result<()> {
                 cover_requests: 0,
                 #[cfg(test)]
                 rendered_totals: Vec::new(),
+                #[cfg(test)]
+                primary_ready: false,
                 accent_from: theme::FALLBACK_ACCENT,
                 accent_target: theme::FALLBACK_ACCENT,
                 accent: theme::FALLBACK_ACCENT,
@@ -572,6 +576,8 @@ impl App {
             cover_requests: 0,
             #[cfg(test)]
             rendered_totals: Vec::new(),
+            #[cfg(test)]
+            primary_ready: false,
             accent_from: theme::FALLBACK_ACCENT,
             accent_target: theme::FALLBACK_ACCENT,
             accent: theme::FALLBACK_ACCENT,
@@ -2407,6 +2413,10 @@ impl App {
                                 if count == 1 { "" } else { "s" }
                             );
                             let ready = count > 0 && self.connected();
+                            #[cfg(test)]
+                            {
+                                self.primary_ready = ready;
+                            }
                             let response = if ready {
                                 ui.add_sized(
                                     [180.0, 36.0],
@@ -2964,6 +2974,11 @@ impl App {
     #[cfg(test)]
     pub fn test_connected(&self) -> bool {
         self.connected()
+    }
+
+    #[cfg(test)]
+    pub fn test_transfer_ready(&self) -> bool {
+        self.primary_ready
     }
 
     #[cfg(test)]
