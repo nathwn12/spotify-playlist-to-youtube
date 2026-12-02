@@ -619,9 +619,29 @@ fn app_for_one_run() -> (ui::App, Arc<FakeEngine>, egui::Context) {
 
 fn accept_transfer(app: &mut ui::App, ctx: &egui::Context) {
     let transfer = *app.regions.get("primary").expect("no Transfer button");
+    assert!(
+        app.test_transfer_ready(),
+        "Transfer was not enabled before click: connected={:?}, running={}, notice={:?}, active={:?}, primary_rect={:?}, click_at={:?}",
+        app.test_connected(),
+        app.test_queue_running(),
+        app.test_notice(),
+        app.test_active_index(),
+        transfer,
+        transfer.center(),
+    );
     click(app, ctx, transfer.center());
     frame(app, ctx, vec![]);
-    assert_eq!(app.test_active_index(), Some(0), "Transfer was not accepted");
+    assert_eq!(
+        app.test_active_index(),
+        Some(0),
+        "Transfer was not accepted: connected={:?}, running={}, notice={:?}, active={:?}, primary_rect={:?}, click_at={:?}",
+        app.test_connected(),
+        app.test_queue_running(),
+        app.test_notice(),
+        app.test_active_index(),
+        transfer,
+        transfer.center(),
+    );
 }
 
 #[test]
@@ -945,6 +965,41 @@ impl SpotifyApi for RealSpotify {
     }
 }
 
+const REAL_ENGINE_COOKIE_EXPORT: &str = concat!(
+    "# Netscape HTTP Cookie File\n",
+    ".music.youtube.com\tTRUE\t/\tTRUE\t2147483647\tSAPISID\tvalue\n"
+);
+
+struct CookieFixture(PathBuf);
+
+impl CookieFixture {
+    fn new() -> Self {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("native crate has a parent")
+            .join(".nstack")
+            .join("scratch-root");
+        std::fs::create_dir_all(&root).expect("scratch root");
+        let path = root.join("ui_results_filters_real_engine_cookies.txt");
+        std::fs::write(&path, REAL_ENGINE_COOKIE_EXPORT).expect("cookie fixture");
+        let absolute = std::fs::canonicalize(&path).expect("absolute cookie fixture");
+        Self(absolute)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for CookieFixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+        if let Some(root) = self.0.parent() {
+            let _ = std::fs::remove_dir(root);
+        }
+    }
+}
+
 #[test]
 fn real_engine_rows_flow_through_app_chips_on_one_selected_source() {
     let runtime = Arc::new(
@@ -974,13 +1029,16 @@ fn real_engine_rows_flow_through_app_chips_on_one_selected_source() {
         Settings::default(),
     );
     app.test_seed_queue(1);
+    let cookie_fixture = CookieFixture::new();
     app.test_set_saved_cookie_file(
-        "# Netscape HTTP Cookie File\n.music.youtube.com\tTRUE\t/\tTRUE\t2147483647\tSAPISID\tvalue\n",
+        REAL_ENGINE_COOKIE_EXPORT,
         "clipboard",
-        PathBuf::from("cookies.txt"),
+        cookie_fixture.path().to_path_buf(),
     );
     let ctx = egui::Context::default();
     frame(&mut app, &ctx, vec![]);
+    // Detection runs live here; a no-cookie report must not demote the saved path.
+    app.test_detect(None, "looked in Desktop, Downloads");
     accept_transfer(&mut app, &ctx);
     for _ in 0..300 {
         if app.test_active_index().is_none() && !app.test_queue_running() {
