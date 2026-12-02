@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
@@ -106,6 +107,12 @@ function evaluate(baseline, candidate, opts) {
   const missing = [];
   for (const [sideName, side] of [['baseline', baseline], ['candidate', candidate]]) {
     side.records.forEach((r, i) => {
+      if (typeof r.exit_code === 'number' && r.exit_code !== 0) {
+        reasons.push(`cargo failed: ${sideName} trial ${i + 1} exit ${r.exit_code}`);
+      }
+      if (r.spawn_error) {
+        reasons.push(`cargo spawn failed: ${sideName} trial ${i + 1} ${r.spawn_error}`);
+      }
       for (const stage of STAGES) {
         if (typeof r.stages?.[stage] !== 'number' || !Number.isFinite(r.stages[stage])) {
           missing.push(`${sideName} trial ${i + 1} ${stage}`);
@@ -143,6 +150,10 @@ function evaluate(baseline, candidate, opts) {
       matched: identity.matched,
       total: identity.total,
       per_side: { baseline: baseline.records[0]?.identity ?? null, candidate: candidate.records[0]?.identity ?? null },
+    },
+    output_tail: {
+      baseline: baseline.records.find((r) => r.exit_code !== 0)?.output_tail ?? baseline.records.at(-1)?.output_tail ?? null,
+      candidate: candidate.records.find((r) => r.exit_code !== 0)?.output_tail ?? candidate.records.at(-1)?.output_tail ?? null,
     },
     medians: { baseline_s: baselineMedian, candidate_s: candidateMedian },
     ratio: honest && candidateMedian > 0 ? round(baselineMedian / candidateMedian) : null,
@@ -247,6 +258,17 @@ function parseArgs(argv) {
 }
 
 function scratchEnv(active) {
+  const parentHome = process.env.USERPROFILE || process.env.HOME || os.homedir();
+  const cargoHome = process.env.CARGO_HOME || path.join(parentHome, '.cargo');
+  const rustupHome = process.env.RUSTUP_HOME || path.join(parentHome, '.rustup');
+  let toolchain = process.env.RUSTUP_TOOLCHAIN;
+  if (!toolchain) {
+    try {
+      const settings = fs.readFileSync(path.join(rustupHome, 'settings.toml'), 'utf8');
+      const m = settings.match(/^\s*default_toolchain\s*=\s*"([^"]+)"/m);
+      if (m) toolchain = m[1];
+    } catch {}
+  }
   const env = {};
   for (const key of Object.keys(process.env)) {
     const upper = key.toUpperCase();
@@ -258,6 +280,10 @@ function scratchEnv(active) {
   const local = path.join(active, 'localappdata');
   const home = path.join(active, 'userprofile');
   Object.assign(env, {
+    CARGO_HOME: cargoHome,
+    RUSTUP_HOME: rustupHome,
+    RUSTUP_TOOLCHAIN: toolchain ?? '',
+    RUSTFLAGS: process.env.RUSTFLAGS ?? '',
     APPDATA: appdata,
     LOCALAPPDATA: local,
     USERPROFILE: home,
@@ -278,7 +304,10 @@ function parseBenchOutput(text) {
   let inputs_digest = null;
   let pacing_digest = null;
   let identity = { predicate: null, matched: 0, total: 0 };
-  for (const line of text.split(/\r?\n/)) {
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw
+      .replace(/\u001B\][^\u0007\u001B]*(?:\u0007|\u001B\\)/g, '')
+      .replace(/\u001B\[[0-?]*[ -/]*[@-~]/g, '');
     let m = line.match(/bench\s+stage\s+(spotify_read|search|local_rank|add)\s+([0-9]+(?:\.[0-9]+)?)s/);
     if (m) stages[m[1] + '_s'] = Number(m[2]);
     m = line.match(/bench\s+request\s+([a-z_]+)\s+([0-9]+)/);
@@ -358,6 +387,8 @@ function runReal(opts) {
           pacing_digest: parsed.pacing_digest,
           identity: parsed.identity,
           exit_code: child.status,
+          spawn_error: child.error?.message ?? null,
+          output_tail: (output || '').slice(-400),
         });
       }
     }
