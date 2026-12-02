@@ -61,6 +61,31 @@ struct ItemResults {
     elapsed: Duration,
 }
 
+#[derive(Clone, Copy, Default)]
+struct RetainedTally {
+    landed: usize,
+    added: usize,
+    skipped: usize,
+    attention: usize,
+}
+
+fn tally_of(rows: &[Row]) -> RetainedTally {
+    let mut tally = RetainedTally::default();
+    for row in rows {
+        match row.outcome {
+            Outcome::Added => {
+                tally.added += 1;
+                tally.landed += 1;
+            }
+            Outcome::Matched | Outcome::Duplicate => tally.landed += 1,
+            Outcome::Skipped => tally.skipped += 1,
+            Outcome::Refused | Outcome::NotSent | Outcome::Unverified => tally.attention += 1,
+            Outcome::Pending | Outcome::Searching => {}
+        }
+    }
+    tally
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum CookieStatus {
     Empty,
@@ -263,6 +288,7 @@ pub struct App {
     filtered: Vec<usize>,
     filtered_source: Option<String>,
     chip_counts: [usize; 6],
+    retained_tally: Option<RetainedTally>,
     results: HashMap<String, ItemResults>,
     filter: usize,
     scroll_offset: f32,
@@ -432,6 +458,7 @@ pub fn run() -> eframe::Result<()> {
                 filtered: Vec::new(),
                 filtered_source: None,
                 chip_counts: [0; 6],
+                retained_tally: None,
                 results: HashMap::new(),
                 filter: 0,
                 scroll_offset: 0.0,
@@ -560,6 +587,7 @@ impl App {
             filtered: Vec::new(),
             filtered_source: None,
             chip_counts: [0; 6],
+            retained_tally: None,
             results: HashMap::new(),
             filter: 0,
             scroll_offset: 0.0,
@@ -979,6 +1007,7 @@ impl App {
             .unwrap_or_default();
         self.results.insert(key, ItemResults { rows, elapsed });
         self.filtered_source = None;
+        self.retained_tally = None;
     }
 
     fn drop_results(&mut self, index: usize) {
@@ -988,6 +1017,7 @@ impl App {
         let key = item.id.clone();
         if self.filtered_source.as_deref() == Some(key.as_str()) {
             self.filtered_source = None;
+            self.retained_tally = None;
             self.filtered.clear();
         }
         self.results.remove(&key);
@@ -1074,6 +1104,7 @@ impl App {
         self.outcomes.clear();
         self.filtered.clear();
         self.filtered_source = None;
+        self.retained_tally = None;
         self.results.clear();
         self.queue_started = None;
         self.clear_confirm = false;
@@ -1461,6 +1492,7 @@ impl App {
             }
             self.rebuild_filtered();
             self.filtered_source = None;
+            self.retained_tally = None;
             self.outcome_dirty = false;
             self.last_outcome_rebuild = Some(Instant::now());
             ctx.request_repaint();
@@ -1925,8 +1957,8 @@ impl App {
                 return;
             };
             let item = self.queue[index].clone();
-            let retained = if self.active_index.is_none() {
-                self.results.get(&item.id).cloned()
+            let retained_id = if self.active_index.is_none() && self.results.contains_key(&item.id) {
+                Some(item.id.clone())
             } else {
                 None
             };
@@ -1936,16 +1968,20 @@ impl App {
                 Some(item.id.clone())
             };
             if self.filtered_source != source {
-                self.filtered_source = source;
+                self.filtered_source = source.clone();
                 self.rebuild_filtered();
+                self.retained_tally = source
+                    .as_deref()
+                    .and_then(|id| self.results.get(id))
+                    .map(|result| tally_of(&result.rows));
             }
             ui.add_space(8.0);
-            if self.active_index.is_none() && retained.is_none() && item.preview_tracks.is_empty() {
+            if self.active_index.is_none() && retained_id.is_none() && item.preview_tracks.is_empty() {
                 ui.add_space(6.0);
                 ui.colored_label(theme::FAINT, "Reading playlist");
                 return;
             }
-            if self.active_index.is_none() && retained.is_none() {
+            if self.active_index.is_none() && retained_id.is_none() {
                 ui.add_space(6.0);
                 {
                     let width = ui.available_width();
@@ -2011,37 +2047,32 @@ impl App {
                         theme::INK,
                         RichText::new(logic::truncate(&item.name, 48)).strong(),
                     );
-                    let (done, total) = retained
-                        .as_ref()
-                        .map(|result| {
-                            let landed = result
-                                .rows
-                                .iter()
-                                .filter(|row| {
-                                    matches!(
-                                        row.outcome,
-                                        Outcome::Added | Outcome::Matched | Outcome::Duplicate
-                                    )
-                                })
-                                .count();
-                            (landed, result.rows.len())
-                        })
-                        .unwrap_or((self.view.done, self.view.total));
+                    let (done, total) = match &retained_id {
+                        Some(id) => {
+                            let total = self.results.get(id).map_or(0, |result| result.rows.len());
+                            (
+                                self.retained_tally.map_or(0, |tally| tally.landed),
+                                total,
+                            )
+                        }
+                        None => (self.view.done, self.view.total),
+                    };
                     theme::mono(ui, &logic::format_progress(done, total), theme::MUTED);
-                    let (added, skipped, attention) = retained
-                        .as_ref()
-                        .map(|result| {
-                            let counts = logic::filter_counts_of(&result.rows);
-                            (counts.0, counts.1, counts.2)
-                        })
-                        .unwrap_or_else(|| logic::live_counts(&self.view));
+                    let (added, skipped, attention) = match &retained_id {
+                        Some(_) => {
+                            let tally = self.retained_tally.unwrap_or_default();
+                            (tally.added, tally.skipped, tally.attention)
+                        }
+                        None => logic::live_counts(&self.view),
+                    };
                     theme::mono(
                         ui,
                         &format!("{added} added · {skipped} skipped · {attention} need a look"),
                         theme::FAINT,
                     );
-                    let elapsed = retained
-                        .as_ref()
+                    let elapsed = retained_id
+                        .as_deref()
+                        .and_then(|id| self.results.get(id))
                         .map(|result| result.elapsed)
                         .or_else(|| self.run_started.or(self.queue_started).map(|then| then.elapsed()));
                     if let Some(elapsed) = elapsed {
@@ -2053,7 +2084,7 @@ impl App {
                     }
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let phase = if let Some(result) = &retained {
+                    let phase = if retained_id.is_some() {
                         logic::retained_status_label(
                             self.queue
                                 .get(index)
@@ -2070,7 +2101,7 @@ impl App {
             ui.add_space(6.0);
             let (rule, _) =
                 ui.allocate_exact_size(egui::vec2(ui.available_width(), 3.0), Sense::hover());
-            let pulsing = retained.is_none()
+            let pulsing = retained_id.is_none()
                 && self
                 .pulse_since
                 .map(|then| then.elapsed() < Duration::from_millis(180))
@@ -2082,7 +2113,10 @@ impl App {
             };
             ui.painter().rect_filled(rule, 1.0, ink);
             ui.add_space(8.0);
-            let total = retained.as_ref().map(|result| result.rows.len()).unwrap_or(self.outcomes.len());
+            let total = retained_id
+                .as_deref()
+                .and_then(|id| self.results.get(id))
+                .map_or(self.outcomes.len(), |result| result.rows.len());
             ui.colored_label(
                 theme::FAINT,
                 format!(
@@ -2093,7 +2127,7 @@ impl App {
                 ),
             );
             if self.filtered.is_empty() {
-                let empty = if retained.is_some() {
+                let empty = if retained_id.is_some() {
                     format!(
                         "No rows match {} — choose All or Alt+1",
                         logic::Filter(self.filter).label()
@@ -2120,9 +2154,11 @@ impl App {
                 };
                 for slot in bounds {
                     let row_index = self.filtered[slot];
-                    let row = retained
-                        .as_ref()
-                        .and_then(|result| result.rows.get(row_index).cloned())
+                    let row = retained_id
+                        .as_deref()
+                        .and_then(|id| self.results.get(id))
+                        .and_then(|result| result.rows.get(row_index))
+                        .cloned()
                         .unwrap_or_else(|| {
                             self.engine
                                 .rows_page(row_index, 1)
