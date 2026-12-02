@@ -3,6 +3,20 @@
 All notable changes to this project will be documented in this file.
 
 
+## [0.7.0] - 2026-12-02
+
+Local build only: no tag, no release, no upload.
+
+### Changed
+
+- Native speed work is measurable: search is bounded and concurrent inside the endpoint's documented 25-query / 10-worker envelope, and matches go out in ordered batches instead of one add per song. Request pace and backoff are preserved; the gain removes serialization and duplicate work, not provider limits.
+- The destination playlist is created before song search starts, so its id and progress reach the window early instead of after the whole plan has been searched. The empty-create request omits `videoIds`, the evidenced empty-playlist form; provider behaviour for this internal route is unverified, and a rejected create or a reply with no id surfaces the existing write error with no second or blind create.
+- 100x is a measured target, not an achieved result. Honest, credential-free baseline/candidate medians and ratios are reported separately by `scripts/bench-070.mjs`, which requires identical fixtures, inputs, trial counts and exact video-id parity before it prints a ratio.
+
+### Known limits
+
+- No live authenticated transfer was run against this local build: no YouTube Music cookie was used, and no release, tag or upload was made. The create-first empty-playlist form rests on repository history and community documentation, not a live probe of this internal endpoint.
+
 ## [0.6.0] - 2026-12-01
 
 sp2yt is a native Windows app: one Rust executable with its own window, no WebView and no local server. This release replaces the Python and WebView implementation, which stays in the tree as the reference for the protocol.
