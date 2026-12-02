@@ -260,7 +260,7 @@ async fn create_then_first_search_then_first_append_then_remaining_searches() {
         .iter()
         .any(|e| e.starts_with("search:"));
     assert!(after, "the remaining searches run after the first append");
-    let want: Vec<String> = vec!["v0000".to_string()];
+    let want: Vec<String> = (0..25).map(|i| format!("v{i:04}")).collect();
     let got = ev[first_add].strip_prefix("add:").unwrap().to_string();
     assert_eq!(got, want.join(","), "first append ids are exact and ordered");
     assert!(
@@ -294,7 +294,7 @@ async fn explicit_create_rejection_has_no_second_create_and_no_search() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unsure_batch_is_frozen_durably_and_never_sent_twice() {
     let (state, store, engine) = setup();
-    let mut replies = vec![AddReply::Added; 1];
+    let mut replies = vec![AddReply::Added; 25];
     replies[0] = AddReply::Unsure("HTTP 429 — not resending".into());
     state.lock().unwrap().batch_replies.push_back(replies);
     engine.start(URL.into(), None, Privacy::Private).unwrap();
@@ -338,7 +338,7 @@ async fn lost_create_reply_is_an_ambiguous_terminal_state_and_never_replayed() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn one_global_duplicate_answer_never_skips_fifty_nine_ids() {
+async fn one_global_duplicate_answer_never_skips_the_remaining_ids() {
     let (state, _store, engine) = setup();
     state.lock().unwrap().global_duplicate_batch = Some(1);
     engine.start(URL.into(), None, Privacy::Private).unwrap();
@@ -354,6 +354,6 @@ async fn one_global_duplicate_answer_never_skips_fifty_nine_ids() {
         .nth(1)
         .unwrap();
     let ids: Vec<&str> = later.strip_prefix("add:").unwrap().split(',').collect();
-    assert_eq!(ids.len(), 59, "the later append batch carries the remaining ids");
-    assert_eq!(snap.counts.unverified, 59, "every id needs attention, none was skipped");
+    assert_eq!(ids.len(), 35, "the later append batch carries the remaining ids");
+    assert_eq!(snap.counts.unverified, 35, "every id needs attention, none was skipped");
 }

@@ -10,8 +10,10 @@ use crate::model::*;
 
 const CREATE_INLINE_MAX: usize = 50;
 const TRANSFER_SLICE: usize = 100;
-const SEARCH_BATCH: usize = 1;
-const SEARCH_WORKERS: usize = 1;
+const SEARCH_BATCH: usize = 25;
+const SEARCH_WORKERS_START: usize = 4;
+const SEARCH_WORKERS_MIN: usize = 1;
+const SEARCH_WORKERS_MAX: usize = 10;
 const SOFT_SEARCH_MAX: usize = 8;
 
 /// YouTube playlist cap; a larger plan is split into sequential shards.
@@ -248,6 +250,7 @@ pub struct Engine {
     state: Mutex<State>,
     cancel: AtomicBool,
     next_run: AtomicU64,
+    search_worker_limit: AtomicU64,
     decider: Decider,
     runtime: OnceLock<tokio::runtime::Handle>,
     me: OnceLock<Weak<Engine>>,
@@ -283,6 +286,7 @@ impl Engine {
             state: Mutex::new(State::default()),
             cancel: AtomicBool::new(false),
             next_run: AtomicU64::new(0),
+            search_worker_limit: AtomicU64::new(SEARCH_WORKERS_START as u64),
             decider,
             runtime: OnceLock::new(),
             me: OnceLock::new(),
@@ -510,7 +514,13 @@ impl Engine {
     async fn timed_search(&self, queries: Vec<String>) -> Vec<Result<Vec<Candidate>>> {
         let t = Instant::now();
         self.requests.fetch_add(1, Ordering::SeqCst);
-        let out = self.yt.search_batch(queries, SEARCH_WORKERS).await;
+        let out = self.yt.search_batch(queries, self.search_workers()).await;
+        if out
+            .iter()
+            .any(|reply| matches!(reply, Err(e) if Self::is_slow_failure(e)))
+        {
+            self.slow_workers();
+        }
         self.search_net_ms
             .fetch_add(t.elapsed().as_millis() as u64, Ordering::SeqCst);
         out
@@ -559,6 +569,8 @@ impl Engine {
 
     fn claim_start(&self, request: &Request) -> Result<u64> {
         let run_id = self.next_run.fetch_add(1, Ordering::SeqCst) + 1;
+        self.search_worker_limit
+            .store(SEARCH_WORKERS_START as u64, Ordering::SeqCst);
         let mut st = self.lock();
         if st.view.live {
             return Err(AppError::new(ErrKind::User, ALREADY_RUNNING));
@@ -792,6 +804,23 @@ impl Engine {
             || lower.contains("resource_exhausted")
             || lower.contains("bot wall")
             || lower.contains("too many requests")
+    }
+
+    fn is_slow_failure(err: &AppError) -> bool {
+        matches!(err.kind, ErrKind::Throttle | ErrKind::Transient)
+            || Self::is_throttle(&err.msg)
+    }
+
+    fn search_workers(&self) -> usize {
+        (self.search_worker_limit.load(Ordering::SeqCst) as usize)
+            .clamp(SEARCH_WORKERS_MIN, SEARCH_WORKERS_MAX)
+    }
+
+    fn slow_workers(&self) {
+        let _ = self.search_worker_limit.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+            let n = n as usize;
+            (n > SEARCH_WORKERS_MIN).then(|| (n - 1) as u64)
+        });
     }
 
     fn watched_counts(watched: &HashSet<String>, entries: &[String]) -> HashMap<String, usize> {
@@ -2850,9 +2879,29 @@ mod tests {
             e.rows_version() > 0,
             "the ledger is published incrementally"
         );
+        let batches = yt.batches();
+        assert!(!batches.is_empty());
         assert!(
-            yt.batches().iter().all(|(n, w)| *n == 1 && *w == 1),
-            "one paced query per batch / one worker"
+            batches.iter().all(|(n, _)| *n >= 1 && *n <= 25),
+            "search batches stay within the documented 25-item cap"
+        );
+        assert!(
+            batches.iter().all(|(_, w)| *w >= 1 && *w <= 10),
+            "in-flight workers stay within the protocol 1..=10 clamp"
+        );
+        assert_eq!(
+            batches.first().map(|b| b.0),
+            Some(25),
+            "a full wave uses the whole 25-item batch"
+        );
+        assert_eq!(
+            batches.first().map(|b| b.1),
+            Some(4),
+            "an accepted run starts at four workers"
+        );
+        assert!(
+            batches.iter().any(|(n, _)| *n > 1),
+            "search is batched, not one query per request"
         );
         let rec = store.created_load("sp").unwrap();
         assert_eq!(rec.plan.len(), 5000);
@@ -2967,25 +3016,25 @@ mod tests {
             .collect();
         assert_eq!(
             pages.len(),
-            2,
-            "one file line per search page: {captured:?}"
+            1,
+            "one file line per batched search page: {captured:?}"
         );
         assert_eq!(
             batches.len(),
-            2,
+            1,
             "one file line per paced append batch: {captured:?}"
         );
         assert_eq!(done.len(), 1, "one completion line: {captured:?}");
         assert!(
             pages
                 .iter()
-                .all(|line| line.contains("q=1 ") && line.contains(" hit=0 miss=1 cd=0 r=0")),
-            "page lines carry the counters: {pages:?}"
+                .all(|line| line.contains("q=2 ") && line.contains(" hit=0 miss=2 cd=0 r=0")),
+            "page lines carry the counters for both rows: {pages:?}"
         );
         assert!(
             batches
                 .iter()
-                .all(|line| line.contains("n=1 ") && line.contains(" inline=0")),
+                .all(|line| line.contains("n=2 ") && line.contains(" inline=0")),
             "create-first paced append batches: {batches:?}"
         );
         assert!(
