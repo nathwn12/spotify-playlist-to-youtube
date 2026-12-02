@@ -206,6 +206,13 @@ struct State {
     spotify_ids: Vec<String>,
     active_run: u64,
     shard_offset: usize,
+    read_evidence: ReadEvidence,
+}
+
+#[derive(Clone, Debug, Default)]
+struct ReadEvidence {
+    complete: bool,
+    error: Option<String>,
 }
 
 struct Progressive<'a> {
@@ -405,6 +412,46 @@ impl Engine {
         self.pace.read_sleeps.fetch_add(1, Ordering::SeqCst);
     }
 
+    async fn paced_playlist_read(&self, playlist_id: &str) -> (Vec<String>, bool) {
+        self.paced_read().await;
+        match self.yt.read_playlist(playlist_id).await {
+            Ok(read) => {
+                let complete = read.complete;
+                let mut st = self.lock();
+                st.read_evidence = ReadEvidence {
+                    complete,
+                    error: None,
+                };
+                st.version += 1;
+                drop(st);
+                (read.entries, complete)
+            }
+            Err(e) => {
+                let msg = e.msg.clone();
+                let mut st = self.lock();
+                st.read_evidence = ReadEvidence {
+                    complete: false,
+                    error: Some(msg),
+                };
+                st.version += 1;
+                (Vec::new(), false)
+            }
+        }
+    }
+
+    fn unproven_read_reason(&self) -> String {
+        let evidence = self.lock().read_evidence.clone();
+        match evidence.error {
+            Some(msg) => format!(
+                "YouTube did not answer the playlist read ({msg}) — this copy was accepted but is not shown; left untouched"
+            ),
+            None if !evidence.complete => {
+                "the playlist read stopped before the end — this accepted copy was not shown; left untouched".to_string()
+            }
+            None => "accepted, but the last complete read did not show this copy".to_string(),
+        }
+    }
+
     fn cooldown_remaining() -> Duration {
         let guard = COOLDOWN
             .get_or_init(|| Mutex::new(None))
@@ -517,6 +564,7 @@ impl Engine {
             return Err(AppError::new(ErrKind::User, ALREADY_RUNNING));
         }
         st.active_run = run_id;
+        st.read_evidence = ReadEvidence::default();
         st.view.live = true;
         st.view.run_id = run_id;
         st.view.error = None;
@@ -1261,17 +1309,9 @@ impl Engine {
                 break;
             }
             self.phase("checking what YouTube saved");
-            self.paced_read().await;
-            match self.yt.read_playlist(&rec.playlist_id).await {
-                Ok(read) => {
-                    *entries = read.entries;
-                    complete = read.complete;
-                }
-                Err(e) => {
-                    complete = false;
-                    let _ = e;
-                }
-            }
+            let (read_entries, read_complete) = self.paced_playlist_read(&rec.playlist_id).await;
+            *entries = read_entries;
+            complete = read_complete;
             rec.floor = rec.floor.max(entries.len());
             if entries.len() >= counted_at {
                 for id in &entries[counted_at..] {
@@ -1375,7 +1415,7 @@ impl Engine {
                 self.set_slot(
                     slot,
                     Outcome::Unverified,
-                    "accepted, but the last complete read did not show this copy",
+                    self.unproven_read_reason(),
                 );
                 let id = plan[slot].clone();
                 self.freeze(rec, &id, 1);
@@ -1501,12 +1541,7 @@ impl Engine {
             self.metric(cover_metric(&outcome));
         }
         self.phase("checking what YouTube saved");
-        self.paced_read().await;
-        let read = self.yt.read_playlist(&rec.playlist_id).await;
-        let (entries, complete) = match read {
-            Ok(r) => (r.entries, r.complete),
-            Err(_) => (Vec::new(), false),
-        };
+        let (entries, complete) = self.paced_playlist_read(&rec.playlist_id).await;
         let total = self.lock().view.total;
         let note = if complete {
             format!(
@@ -1545,11 +1580,7 @@ impl Engine {
         self.publish("checking what YouTube saved", Some(&note));
         if todo.is_empty() {
             self.phase("checking what YouTube saved");
-            self.paced_read().await;
-            let (again, again_complete) = match self.yt.read_playlist(&rec.playlist_id).await {
-                Ok(r) => (r.entries, r.complete),
-                Err(_) => (Vec::new(), false),
-            };
+            let (again, again_complete) = self.paced_playlist_read(&rec.playlist_id).await;
             rec.floor = rec.floor.max(again.len());
             self.persist(&rec)?;
             let settled = if again_complete {
@@ -1603,12 +1634,7 @@ impl Engine {
             st.view.title = title.to_string();
         }
         self.phase("checking what YouTube saved");
-        self.paced_read().await;
-        let read = self.yt.read_playlist(&rec.playlist_id).await;
-        let (entries, complete) = match read {
-            Ok(r) => (r.entries, r.complete),
-            Err(_) => (Vec::new(), false),
-        };
+        let (entries, complete) = self.paced_playlist_read(&rec.playlist_id).await;
         let total = self.lock().view.total;
         let note = if complete {
             format!(
@@ -1749,6 +1775,25 @@ impl Engine {
             created_at: now(),
         };
         self.persist(&rec)?;
+        {
+            let mut st = self.lock();
+            st.rows = tracks
+                .iter()
+                .enumerate()
+                .map(|(index, track)| Row {
+                    index,
+                    track: track.clone(),
+                    outcome: Outcome::Pending,
+                    video_id: None,
+                    reason: String::new(),
+                })
+                .collect();
+            st.row_slot = vec![None; tracks.len()];
+            st.plan.clear();
+            st.counts = Counts::default();
+            st.view.total = tracks.len();
+            st.version += 1;
+        }
         self.requests.fetch_add(1, Ordering::SeqCst);
         let reply = self.yt.create_playlist(title, privacy, &[]).await.map_err(|e| {
             if e.msg.contains("reply was lost")
@@ -1802,25 +1847,6 @@ impl Engine {
         if let Some(url) = cover {
             let outcome = self.yt.set_cover(&rec.playlist_id, url).await;
             self.metric(cover_metric(&outcome));
-        }
-        {
-            let mut st = self.lock();
-            st.rows = tracks
-                .iter()
-                .enumerate()
-                .map(|(index, track)| Row {
-                    index,
-                    track: track.clone(),
-                    outcome: Outcome::Pending,
-                    video_id: None,
-                    reason: String::new(),
-                })
-                .collect();
-            st.row_slot = vec![None; tracks.len()];
-            st.plan.clear();
-            st.counts = Counts::default();
-            st.view.total = tracks.len();
-            st.version += 1;
         }
         let mut entries: Vec<String> = Vec::new();
         {
@@ -1879,12 +1905,8 @@ impl Engine {
             st.row_slot = saved_row_slot;
         }
         self.phase("checking what YouTube saved");
-        self.paced_read().await;
         self.requests.fetch_add(1, Ordering::SeqCst);
-        let (again, again_complete) = match self.yt.read_playlist(&rec.playlist_id).await {
-            Ok(r) => (r.entries, r.complete),
-            Err(_) => (Vec::new(), false),
-        };
+        let (again, again_complete) = self.paced_playlist_read(&rec.playlist_id).await;
         rec.floor = rec.floor.max(again.len());
         let settled = if again_complete {
             self.reconcile(&mut rec, &plan, &again).await
