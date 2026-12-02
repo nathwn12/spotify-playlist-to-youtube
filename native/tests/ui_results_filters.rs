@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use eframe::egui::{self, epaint::Shape, Rect, Vec2};
@@ -378,6 +378,56 @@ fn result_titles(texts: &[String]) -> Vec<String> {
     titles.sort();
     titles.dedup();
     titles
+}
+
+fn scale_outcome(index: usize) -> Outcome {
+    match index % 6 {
+        0 => Outcome::Added,
+        1 => Outcome::Matched,
+        2 => Outcome::Skipped,
+        3 => Outcome::Duplicate,
+        4 => Outcome::Refused,
+        _ => Outcome::NotSent,
+    }
+}
+
+fn scale_label(index: usize) -> &'static str {
+    match index % 6 {
+        0 => "Added",
+        1 => "Matched",
+        2 => "Skipped",
+        3 => "Duplicate",
+        4 => "Refused",
+        _ => "NotSent",
+    }
+}
+
+fn scaled_rows(n: usize) -> Vec<Row> {
+    (0..n)
+        .map(|index| {
+            result_row(
+                index,
+                &format!("Row {index:04} {}", scale_label(index)),
+                scale_outcome(index),
+            )
+        })
+        .collect()
+}
+
+fn text_digest_excluding_wall_clock(texts: &[String]) -> u64 {
+    let mut hash = 0xcbf29ce484222325_u64;
+    for text in texts {
+        let line = if text.starts_with("from clipboard · checked ") {
+            "from clipboard · checked <time>"
+        } else {
+            text.as_str()
+        };
+        for byte in line.as_bytes().iter().copied().chain(std::iter::once(b'\n')) {
+            hash ^= byte as u64;
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+    }
+    hash
 }
 
 fn app_with_runs() -> (ui::App, Arc<FakeEngine>, egui::Context) {
@@ -1048,4 +1098,112 @@ fn resume_during_a_live_run_is_refused_with_the_existing_notice() {
         "the live-run refusal text changed"
     );
     assert!(engine.starts().is_empty(), "a second run was started while live");
+}
+
+
+#[test]
+fn large_retained_manifest_frame_time_and_rendered_text_are_stable() {
+    const BASELINE_DIGESTS: [u64; 2] = [0xd71ff58ae6ee5a15, 0x8fe3e998a1a01fb6];
+    let cases = [
+        (
+            12usize,
+            "6 of 12, 50%",
+            "2 added · 2 skipped · 4 need a look",
+            "showing 12 of 12 · All",
+            [
+                "All 12",
+                "Added 2",
+                "Matched 2",
+                "Skipped 2",
+                "Duplicate 2",
+                "Attention 4",
+            ],
+        ),
+        (
+            5000usize,
+            "2 501 of 5 000, 50%",
+            "834 added · 833 skipped · 1666 need a look",
+            "showing 5000 of 5000 · All",
+            [
+                "All 5000",
+                "Added 834",
+                "Matched 834",
+                "Skipped 833",
+                "Duplicate 833",
+                "Attention 1666",
+            ],
+        ),
+    ];
+    for (case_index, (n, progress, tally, showing, chips)) in cases.into_iter().enumerate() {
+        let mut by_id = HashMap::new();
+        by_id.insert("0".to_owned(), scaled_rows(n));
+        let (mut app, engine, ctx) = app_for_one_run_with_rows(by_id);
+        accept_transfer(&mut app, &ctx);
+        engine.finish();
+        sleep(Duration::from_millis(320));
+        for _ in 0..5 {
+            frame(&mut app, &ctx, vec![]);
+        }
+
+        let texts = frame(&mut app, &ctx, vec![]);
+        for expected in [progress, tally, showing].into_iter().chain(chips) {
+            assert!(
+                texts.iter().any(|line| line == expected),
+                "missing {expected:?} at N={n}: {texts:?}"
+            );
+        }
+        let titles = result_titles(&texts);
+        let expected_titles: Vec<String> = (0..n.min(40))
+            .map(|index| format!("Row {index:04} {}", scale_label(index)))
+            .collect();
+        assert!(!titles.is_empty(), "no result titles rendered at N={n}");
+        assert!(
+            titles.len() <= 40,
+            "result rows exceeded MAX_VISIBLE_ROWS at N={n}: {}",
+            titles.len()
+        );
+        assert!(
+            titles.iter().eq(expected_titles.iter().take(titles.len())),
+            "visible result titles changed at N={n}: {titles:?}"
+        );
+        assert!(
+            app.test_drawn_cards() <= 40,
+            "queue cards were not virtualized: {}",
+            app.test_drawn_cards()
+        );
+        let digest = text_digest_excluding_wall_clock(&texts);
+        println!("render N={n}: lines={} digest={digest:#x}", texts.len());
+        assert_eq!(
+            digest,
+            BASELINE_DIGESTS[case_index],
+            "rendered text changed at N={n}"
+        );
+
+        let mut trial_medians = Vec::new();
+        for _ in 0..3 {
+            let mut samples = Vec::with_capacity(200);
+            for _ in 0..200 {
+                let input = egui::RawInput {
+                    screen_rect: Some(window()),
+                    ..Default::default()
+                };
+                let started = Instant::now();
+                let output = ctx.run(input, |ctx| app.test_draw(ctx));
+                let elapsed = started.elapsed();
+                drop(output);
+                samples.push(elapsed);
+            }
+            samples.sort_unstable();
+            trial_medians.push(samples[samples.len() / 2]);
+        }
+        trial_medians.sort_unstable();
+        println!(
+            "frame-time N={n}: median={:?} trials={:?}",
+            trial_medians[1],
+            trial_medians
+                .iter()
+                .map(|duration| format!("{duration:?}"))
+                .collect::<Vec<_>>()
+        );
+    }
 }
