@@ -490,8 +490,7 @@ impl YtApi for Client {
                 return Err(e);
             }
         };
-        let one = add_reply_from(&reply)?;
-        Ok(vec![one; video_ids.len()])
+        batch_add_replies(&reply, video_ids.len())
     }
 
     async fn read_playlist(&self, playlist_id: &str) -> Result<PlaylistRead> {
@@ -981,6 +980,35 @@ fn add_batch_body(playlist_id: &str, video_ids: &[String]) -> Value {
         "context": {"client": client()},
         "playlistId": playlist_id,
         "actions": actions,
+    })
+}
+
+fn batch_add_replies(reply: &HttpReply, count: usize) -> Result<Vec<AddReply>> {
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    if let Ok(value) = serde_json::from_str::<Value>(&reply.text) {
+        if let Some(items) = value.get("actionResults").and_then(Value::as_array) {
+            if items.len() == count {
+                return items
+                    .iter()
+                    .map(|item| {
+                        add_reply_from(&HttpReply {
+                            status: reply.status,
+                            text: item.to_string(),
+                            retry_after: reply.retry_after,
+                        })
+                    })
+                    .collect();
+            }
+        }
+    }
+    let one = add_reply_from(reply)?;
+    Ok(match one {
+        AddReply::Duplicate => vec![AddReply::Unsure(format!(
+            "one global duplicate answer for {count} ids - none was treated as skipped or replayed"
+        )); count],
+        other => vec![other; count],
     })
 }
 
@@ -1638,6 +1666,34 @@ mod tests {
             retry_after: None,
         };
         assert_eq!(add_reply_from(&dup).unwrap(), AddReply::Duplicate);
+    }
+
+    #[test]
+    fn global_duplicate_batch_reply_is_unsure_not_skipped() {
+        let reply = HttpReply {
+            status: StatusCode::OK,
+            text: r#"{"status":"STATUS_FAILED","toast":"Song already in the playlist"}"#.into(),
+            retry_after: None,
+        };
+        let out = batch_add_replies(&reply, 100).unwrap();
+        assert_eq!(out.len(), 100);
+        assert!(
+            out.iter().all(|r| matches!(r, AddReply::Unsure(_))),
+            "one global duplicate cannot attribute 100 ids: {out:?}"
+        );
+    }
+
+    #[test]
+    fn per_id_batch_statuses_keep_input_order() {
+        let reply = HttpReply {
+            status: StatusCode::OK,
+            text: r#"{"status":"STATUS_SUCCEEDED","actionResults":[{"status":"STATUS_SUCCEEDED"},{"status":"STATUS_FAILED","toast":"Song already in the playlist"},{"status":"STATUS_SUCCEEDED"}]}"#.into(),
+            retry_after: None,
+        };
+        assert_eq!(
+            batch_add_replies(&reply, 3).unwrap(),
+            vec![AddReply::Added, AddReply::Duplicate, AddReply::Added]
+        );
     }
 
 }

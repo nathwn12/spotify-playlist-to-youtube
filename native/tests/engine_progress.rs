@@ -445,12 +445,12 @@ async fn progress_counts_advance_after_every_slice() {
     wait_for(|| yt.read_count() >= 2).await;
 
     let mid = engine.snapshot();
-    assert_eq!(yt.add_count(), 125, "the first batches finished");
+    assert_eq!(yt.add_count(), 101, "the first batches finished");
     assert_eq!(mid.phase, "checking what YouTube saved");
-    assert_eq!(mid.counts.added, 125, "counts move before the run ends");
-    assert_eq!(mid.done, 125, "done moves before the run ends");
+    assert_eq!(mid.counts.added, 101, "counts move before the run ends");
+    assert_eq!(mid.done, 101, "done moves before the run ends");
     assert!(
-        mid.summary.contains("added 125 of 379"),
+        mid.summary.contains("added 101 of 379"),
         "the live summary names real progress"
     );
     assert!(
@@ -479,10 +479,10 @@ async fn resume_continues_after_the_last_proven_entry() {
         );
     }
     wait_idle(&engine).await;
-    assert_eq!(yt.add_count(), 325, "cancel stops further sends");
+    assert_eq!(yt.add_count(), 301, "cancel stops further sends");
     let first = store.created_load("sp").unwrap();
     assert_eq!(first.plan.len(), n, "the plan survives a cancel");
-    assert_eq!(first.floor, 325, "the floor keeps the last proven read");
+    assert_eq!(first.floor, 301, "the floor keeps the last proven read");
     assert!(!first.complete, "a cancelled run is not marked complete");
 
     start(&engine);
@@ -815,7 +815,7 @@ async fn shard_two_phase_names_global_row_numbers() {
 
     let mid = engine.snapshot();
     assert!(
-        mid.phase.contains("adding 4926–5000 of 6000"),
+        mid.phase.contains("adding 4902–5000 of 6000"),
         "phase was {}",
         mid.phase
     );

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -27,6 +27,7 @@ struct Counters {
 struct FakeYt {
     c: Arc<Counters>,
     lookup: HashMap<String, (usize, Candidate)>,
+    entries: Mutex<Vec<String>>,
 }
 
 #[async_trait]
@@ -73,9 +74,10 @@ impl YtApi for FakeYt {
             title: title.to_string(),
         })
     }
-    async fn add_one(&self, _playlist_id: &str, _video_id: &str) -> Result<AddReply> {
+    async fn add_one(&self, _playlist_id: &str, video_id: &str) -> Result<AddReply> {
         let t = Instant::now();
         self.c.adds.fetch_add(1, Ordering::SeqCst);
+        self.entries.lock().unwrap().push(video_id.to_string());
         self.c
             .add_ns
             .fetch_add(t.elapsed().as_nanos() as u64, Ordering::SeqCst);
@@ -85,7 +87,7 @@ impl YtApi for FakeYt {
         Ok(PlaylistRead {
             playlist_id: "BENCH070".into(),
             title: "bench".into(),
-            entries: Vec::new(),
+            entries: self.entries.lock().unwrap().clone(),
             complete: true,
         })
     }
@@ -116,7 +118,7 @@ impl SpotifyApi for FakeSpotify {
 }
 
 #[derive(Default)]
-struct FakeStore;
+struct FakeStore(Mutex<HashMap<String, Created>>);
 
 impl Store for FakeStore {
     fn settings(&self) -> Settings {
@@ -134,10 +136,11 @@ impl Store for FakeStore {
     fn vault_remove(&self, _site: &str) -> Result<()> {
         Ok(())
     }
-    fn created_load(&self, _spotify_id: &str) -> Option<Created> {
-        None
+    fn created_load(&self, spotify_id: &str) -> Option<Created> {
+        self.0.lock().unwrap().get(spotify_id).cloned()
     }
-    fn created_save(&self, _c: &Created) -> Result<()> {
+    fn created_save(&self, c: &Created) -> Result<()> {
+        self.0.lock().unwrap().insert(c.spotify_id.clone(), c.clone());
         Ok(())
     }
     fn created_clear(&self, _spotify_id: &str) -> Result<()> {
@@ -200,6 +203,7 @@ async fn bench_070_protocol() {
     let yt = Arc::new(FakeYt {
         c: c.clone(),
         lookup,
+        entries: Mutex::new(Vec::new()),
     });
     let spotify = Arc::new(FakeSpotify {
         pl: Playlist {
@@ -211,7 +215,10 @@ async fn bench_070_protocol() {
         },
         c: c.clone(),
     });
-    let engine = Engine::new(Arc::new(FakeStore), yt.clone(), spotify);
+    let store = Arc::new(FakeStore::default());
+    // Provider pacing/network is NOT exercised here: pace is zero and both adapters are
+    // in-memory fakes. This fixture proves order/identity only; no wall-speed or 100x claim follows.
+    let engine = Engine::new(store.clone(), yt.clone(), spotify);
     engine.set_pace(Duration::ZERO, Duration::ZERO, Duration::ZERO);
     engine
         .start(URL.into(), None, Privacy::Private)
@@ -249,6 +256,9 @@ async fn bench_070_protocol() {
     }
     assert_eq!(ordered, N, "every id is exact and in source order");
     assert_eq!(snap.counts.skipped, 0, "quality parity: nothing skipped");
+    assert_eq!(snap.counts.added, N, "every copy was read back and added");
+    let rec = store.created_load("bench070").unwrap();
+    assert!(rec.complete, "a complete read proved every intended copy");
 
     if std::env::var("SP2YT_BENCH").ok().as_deref() != Some("070") {
         return;
