@@ -10,8 +10,11 @@ use crate::model::*;
 
 const CREATE_INLINE_MAX: usize = 50;
 const TRANSFER_SLICE: usize = 100;
-const SEARCH_BATCH: usize = 1;
-const SEARCH_WORKERS: usize = 1;
+const SEARCH_BATCH: usize = 25;
+const ADD_BATCH: usize = TRANSFER_SLICE;
+const SEARCH_WORKERS_START: usize = 4;
+const SEARCH_WORKERS_MIN: usize = 1;
+const SEARCH_WORKERS_MAX: usize = 10;
 const SOFT_SEARCH_MAX: usize = 8;
 
 /// YouTube playlist cap; a larger plan is split into sequential shards.
@@ -248,6 +251,7 @@ pub struct Engine {
     state: Mutex<State>,
     cancel: AtomicBool,
     next_run: AtomicU64,
+    search_worker_limit: AtomicU64,
     decider: Decider,
     runtime: OnceLock<tokio::runtime::Handle>,
     me: OnceLock<Weak<Engine>>,
@@ -283,6 +287,7 @@ impl Engine {
             state: Mutex::new(State::default()),
             cancel: AtomicBool::new(false),
             next_run: AtomicU64::new(0),
+            search_worker_limit: AtomicU64::new(SEARCH_WORKERS_START as u64),
             decider,
             runtime: OnceLock::new(),
             me: OnceLock::new(),
@@ -510,7 +515,13 @@ impl Engine {
     async fn timed_search(&self, queries: Vec<String>) -> Vec<Result<Vec<Candidate>>> {
         let t = Instant::now();
         self.requests.fetch_add(1, Ordering::SeqCst);
-        let out = self.yt.search_batch(queries, SEARCH_WORKERS).await;
+        let out = self.yt.search_batch(queries, self.search_workers()).await;
+        if out
+            .iter()
+            .any(|reply| matches!(reply, Err(e) if Self::is_slow_failure(e)))
+        {
+            self.slow_workers();
+        }
         self.search_net_ms
             .fetch_add(t.elapsed().as_millis() as u64, Ordering::SeqCst);
         out
@@ -559,6 +570,8 @@ impl Engine {
 
     fn claim_start(&self, request: &Request) -> Result<u64> {
         let run_id = self.next_run.fetch_add(1, Ordering::SeqCst) + 1;
+        self.search_worker_limit
+            .store(SEARCH_WORKERS_START as u64, Ordering::SeqCst);
         let mut st = self.lock();
         if st.view.live {
             return Err(AppError::new(ErrKind::User, ALREADY_RUNNING));
@@ -792,6 +805,23 @@ impl Engine {
             || lower.contains("resource_exhausted")
             || lower.contains("bot wall")
             || lower.contains("too many requests")
+    }
+
+    fn is_slow_failure(err: &AppError) -> bool {
+        matches!(err.kind, ErrKind::Throttle | ErrKind::Transient)
+            || Self::is_throttle(&err.msg)
+    }
+
+    fn search_workers(&self) -> usize {
+        (self.search_worker_limit.load(Ordering::SeqCst) as usize)
+            .clamp(SEARCH_WORKERS_MIN, SEARCH_WORKERS_MAX)
+    }
+
+    fn slow_workers(&self) {
+        let _ = self.search_worker_limit.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+            let n = n as usize;
+            (n > SEARCH_WORKERS_MIN).then(|| (n - 1) as u64)
+        });
     }
 
     fn watched_counts(watched: &HashSet<String>, entries: &[String]) -> HashMap<String, usize> {
@@ -1198,67 +1228,80 @@ impl Engine {
             for id in &ids {
                 watched.insert(id.clone());
             }
-            let mut replies: Vec<AddReply> = Vec::new();
+            let mut attempted: usize = 0;
+            let mut failed_from: Option<usize> = None;
             if self.cancel.load(Ordering::SeqCst) {
                 self.mark_not_sent(
                     &todo[at..],
                     "cancelled — your progress is saved; pick up where you left off",
                 );
             } else {
-                self.await_cooldown().await;
-                self.paced_sleep(self.pace.add(), &self.pace.add_sleeps)
-                    .await;
-                self.requests.fetch_add(1, Ordering::SeqCst);
-                let batch_start = Instant::now();
-                match self.yt.add_batch(&rec.playlist_id, &ids).await {
-                    Ok(r) => replies = r,
-                    Err(e) => {
-                        replies = vec![AddReply::Added; ids.len()];
-                        terminal = Some(e);
+                for (part, group) in ids.chunks(ADD_BATCH).enumerate() {
+                    if terminal.is_some() || self.cancel.load(Ordering::SeqCst) {
+                        break;
                     }
-                }
-                let elapsed_ms = batch_start.elapsed().as_millis() as u64;
-                self.add_ms.fetch_add(elapsed_ms, Ordering::SeqCst);
-                self.metric(add_batch_metric(ids.len(), elapsed_ms, false));
-            }
-            replies.resize(
-                ids.len(),
-                AddReply::Unsure("the append batch carried no status".into()),
-            );
-            for (k, (&slot, id)) in chunk.iter().zip(ids.iter()).enumerate() {
-                if terminal.is_some() {
-                    break;
-                }
-                let owned = plan.iter().filter(|v| *v == id).count() as u32;
-                match replies[k].clone() {
-                    AddReply::Added => {
-                        self.set_slot(slot, Outcome::Added, "");
-                        *accepted.entry(id.clone()).or_default() += 1;
-                    }
-                    AddReply::Duplicate => {
-                        self.set_slot(
-                            slot,
-                            Outcome::Duplicate,
-                            "already on your YouTube playlist — this copy was skipped",
-                        );
-                        self.freeze(rec, id, owned);
-                        self.persist(rec)?;
-                    }
-                    AddReply::Unsure(msg) => {
-                        if Self::is_throttle(&msg) {
-                            self.cool_off(&msg).await;
-                            throttle_wait = (throttle_wait * 2).min(Duration::from_millis(20));
+                    attempted += group.len();
+                    self.await_cooldown().await;
+                    self.paced_sleep(self.pace.add(), &self.pace.add_sleeps)
+                        .await;
+                    self.requests.fetch_add(1, Ordering::SeqCst);
+                    let batch_start = Instant::now();
+                    let mut part_replies = match self.yt.add_batch(&rec.playlist_id, group).await {
+                        Ok(r) => r,
+                        Err(e) => {
+                            terminal = Some(e);
+                            failed_from = Some(part * ADD_BATCH);
+                            vec![AddReply::Added; group.len()]
                         }
-                        self.set_slot(
-                            slot,
-                            Outcome::Unverified,
-                            format!(
-                                "YouTube did not confirm this copy — it was left untouched: {}",
-                                msg
-                            ),
-                        );
-                        self.freeze(rec, id, 1);
-                        self.persist(rec)?;
+                    };
+                    let elapsed_ms = batch_start.elapsed().as_millis() as u64;
+                    self.add_ms.fetch_add(elapsed_ms, Ordering::SeqCst);
+                    self.metric(add_batch_metric(group.len(), elapsed_ms, false));
+                    part_replies.resize(
+                        group.len(),
+                        AddReply::Unsure("the append batch carried no status".into()),
+                    );
+                    let first = part * ADD_BATCH;
+                    for (k, (&slot, id)) in chunk[first..first + group.len()]
+                        .iter()
+                        .zip(group.iter())
+                        .enumerate()
+                    {
+                        if terminal.is_some() {
+                            break;
+                        }
+                        let owned = plan.iter().filter(|v| *v == id).count() as u32;
+                        match part_replies[k].clone() {
+                            AddReply::Added => {
+                                self.set_slot(slot, Outcome::Added, "");
+                                *accepted.entry(id.clone()).or_default() += 1;
+                            }
+                            AddReply::Duplicate => {
+                                self.set_slot(
+                                    slot,
+                                    Outcome::Duplicate,
+                                    "already on your YouTube playlist — this copy was skipped",
+                                );
+                                self.freeze(rec, id, owned);
+                                self.persist(rec)?;
+                            }
+                            AddReply::Unsure(msg) => {
+                                if Self::is_throttle(&msg) {
+                                    self.cool_off(&msg).await;
+                                    throttle_wait = (throttle_wait * 2).min(Duration::from_millis(20));
+                                }
+                                self.set_slot(
+                                    slot,
+                                    Outcome::Unverified,
+                                    format!(
+                                        "YouTube did not confirm this copy — it was left untouched: {}",
+                                        msg
+                                    ),
+                                );
+                                self.freeze(rec, id, 1);
+                                self.persist(rec)?;
+                            }
+                        }
                     }
                 }
             }
@@ -1274,7 +1317,7 @@ impl Engine {
                 if Self::verdict(&e) {
                     self.set_error(why.clone());
                 }
-                for &slot in chunk {
+                for &slot in &chunk[failed_from.unwrap_or(0)..] {
                     if Self::verdict(&e) {
                         self.set_slot(slot, Outcome::Refused, why.clone());
                     } else {
@@ -1288,7 +1331,7 @@ impl Engine {
             self.publish(&add_phase, None);
             if let Some(e) = terminal {
                 self.mark_not_sent(
-                    &todo[(at + chunk.len())..],
+                    &todo[(at + attempted)..],
                     "stopped because YouTube refused the transfer — your progress is saved",
                 );
                 self.publish(
@@ -1299,7 +1342,7 @@ impl Engine {
             }
             if self.cancel.load(Ordering::SeqCst) {
                 self.mark_not_sent(
-                    &todo[(at + chunk.len())..],
+                    &todo[(at + attempted)..],
                     "cancelled — your progress is saved; pick up where you left off",
                 );
                 self.publish(
@@ -2850,9 +2893,29 @@ mod tests {
             e.rows_version() > 0,
             "the ledger is published incrementally"
         );
+        let batches = yt.batches();
+        assert!(!batches.is_empty());
         assert!(
-            yt.batches().iter().all(|(n, w)| *n == 1 && *w == 1),
-            "one paced query per batch / one worker"
+            batches.iter().all(|(n, _)| *n >= 1 && *n <= 25),
+            "search batches stay within the documented 25-item cap"
+        );
+        assert!(
+            batches.iter().all(|(_, w)| *w >= 1 && *w <= 10),
+            "in-flight workers stay within the protocol 1..=10 clamp"
+        );
+        assert_eq!(
+            batches.first().map(|b| b.0),
+            Some(25),
+            "a full wave uses the whole 25-item batch"
+        );
+        assert_eq!(
+            batches.first().map(|b| b.1),
+            Some(4),
+            "an accepted run starts at four workers"
+        );
+        assert!(
+            batches.iter().any(|(n, _)| *n > 1),
+            "search is batched, not one query per request"
         );
         let rec = store.created_load("sp").unwrap();
         assert_eq!(rec.plan.len(), 5000);
@@ -2967,25 +3030,25 @@ mod tests {
             .collect();
         assert_eq!(
             pages.len(),
-            2,
-            "one file line per search page: {captured:?}"
+            1,
+            "one file line per batched search page: {captured:?}"
         );
         assert_eq!(
             batches.len(),
-            2,
+            1,
             "one file line per paced append batch: {captured:?}"
         );
         assert_eq!(done.len(), 1, "one completion line: {captured:?}");
         assert!(
             pages
                 .iter()
-                .all(|line| line.contains("q=1 ") && line.contains(" hit=0 miss=1 cd=0 r=0")),
-            "page lines carry the counters: {pages:?}"
+                .all(|line| line.contains("q=2 ") && line.contains(" hit=0 miss=2 cd=0 r=0")),
+            "page lines carry the counters for both rows: {pages:?}"
         );
         assert!(
             batches
                 .iter()
-                .all(|line| line.contains("n=1 ") && line.contains(" inline=0")),
+                .all(|line| line.contains("n=2 ") && line.contains(" inline=0")),
             "create-first paced append batches: {batches:?}"
         );
         assert!(
