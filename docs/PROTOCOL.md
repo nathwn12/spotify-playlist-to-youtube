@@ -75,8 +75,9 @@ No Spotify login, no client id, no secret.
 
 `transfer_create_append`, in order:
 
-1. **The intent is written before the request.** `created.json` records `create_pending`
-   plus the plan and title, so a lost reply leaves evidence instead of a maybe-playlist.
+1. **The intent is written before the request.** The create record is saved with an empty
+   `playlist_id` before the create, along with the plan and title, and a later run refuses to
+   create over that record; a lost reply leaves evidence instead of a maybe-playlist.
 2. **Create** carries at most **50** video ids inline (`CREATE_INLINE_MAX`).
 3. **Remainder in slices of 100** (`TRANSFER_SLICE`). A slice is sent, then proved by a
    complete read-back of the playlist before the next one goes out. The read floor rises by

@@ -14,6 +14,10 @@ Local build only: no tag, no release, no upload.
 - 100x is a measured target, NOT achieved. Final repeated-median fixture runs (`node scripts/bench-070.mjs --baseline <instrumented e6231ab> --candidate <combined 0.7.0> --trials 3 --condition cold|warm`, both honest:true, identical fixtures `0750f98becd3e2a863f00413d359e908805a6bf8` and inputs `8de6bc31f2428209432947c417840394b3b84f41`, identity 2000/2000 on both sides) disagree: cold ratio 0.995232 (baseline median 4.867239 s, candidate 4.890557 s); warm ratio 1.278049 (baseline 6.207609 s, candidate 4.857096 s). No reliable speedup is demonstrated. Per-stage medians are essentially unchanged (search ~0.001 s both; local_rank ~0.10 s both); request counts are baseline 2000 search / 1950 add versus candidate 2000 search / 2000 add (create-first removed 50 inline ids). The fixture does not exercise network pacing or batched HTTP appends, so real-world append gains remain unmeasured without a live test (BUILD-owned).
 - A batched add reply that carries a single global status is Unsure for every id in that batch, never Duplicate or Skipped; a lost create reply is an ambiguous terminal state and is never replayed as a second playlist. Both paths are tested.
 
+### Fixed
+
+- A short playlist read now stops the run with a retryable reason on the unsent rows instead of silently sending later slices; the resume floor rises only on a complete read.
+
 ### Known limits
 
 - No live authenticated transfer was run against this local build: no YouTube Music cookie was used, and no release, tag or upload was made. The create-first empty-playlist form rests on repository history and community documentation, not a live probe of this internal endpoint.

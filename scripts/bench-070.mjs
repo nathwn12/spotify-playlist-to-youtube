@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const STAGES = ['spotify_read_s', 'search_s', 'local_rank_s', 'add_s'];
@@ -9,8 +9,12 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 const BUILD_ROOT = path.join(REPO_ROOT, '.build', 'cargo');
 const EVIDENCE_ROOT = path.join(REPO_ROOT, '.nstack', 'evidence');
 const MODELED_DELAY_MS = 5;
+const EXPECTED = {
+  baseline: { sha: 'e6231ab7be92dd4a3e1d65d9a9432926aa0ab05c', version: '0.6.0' },
+  candidate: { sha: '1b1be72f195b29cc61b2ee5d016c1b42d310ea2d', version: '0.7.0' },
+};
 const FLAKE_TEST = 'stale_saved_cookie_is_demoted_and_replaced_by_a_newer_valid_one';
-const TEST_ARGV = ['test', '--release', '--locked', '--', '--nocapture'];
+const TEST_ARGV = ['test', '--release', '--locked', '--test', 'bench_070_parity', '--', '--nocapture'];
 const PREDICATES = { video_id_ordered: 'video_id equality per ordered fixture row' };
 const ALLOW_ENV = new Set([
   'PATH', 'SYSTEMROOT', 'PATHEXT', 'COMSPEC', 'NUMBER_OF_PROCESSORS',
@@ -37,7 +41,7 @@ Flags:
   --help              print this text
 
 Both checkouts are run with the identical argv:
-  cargo test --release --locked -- --nocapture
+  cargo test --release --locked --test bench_070_parity -- --nocapture
 with the identical environment keys and values printed in the JSON result (env_keys,
 command.env). Build output is always under:
   ${BUILD_ROOT}/bench-<run>/
@@ -353,7 +357,18 @@ function parseFailures(text) {
   return [...names].sort();
 }
 
-function deriveBaselineCounts(checkout, addItems) {
+function provenance(checkout, label) {
+  const want = EXPECTED[label];
+  const sha = execFileSync('git', ['-C', checkout, 'rev-parse', 'HEAD'], { encoding: 'utf8', windowsHide: true }).trim();
+  const cargo = fs.readFileSync(path.join(checkout, 'native', 'Cargo.toml'), 'utf8');
+  const m = cargo.match(/^\s*version\s*=\s*"([^"]+)"/m);
+  const version = m ? m[1] : null;
+  if (sha !== want.sha) fail(`${label} provenance mismatch: expected SHA ${want.sha}, built ${sha}`);
+  if (version !== want.version) fail(`${label} provenance mismatch: expected version ${want.version}, built ${version}`);
+  return { sha, version, expected_sha: want.sha, expected_version: want.version, test_binary: null };
+}
+
+function deriveAddCounts(checkout, addItems) {
   const source = path.join(checkout, 'native', 'src', 'engine.rs');
   const text = fs.readFileSync(source, 'utf8');
   const m = text.match(/const TRANSFER_SLICE:\s*usize\s*=\s*(\d+)/);
@@ -363,7 +378,7 @@ function deriveBaselineCounts(checkout, addItems) {
   return {
     add_batch: 1 + slices,
     read_playlist: 1 + slices + 1,
-    derivation: `baseline fixture has no add_batch/read counter; derived from ${source}: 1 initial progressive add_batch + ceil(${addItems}/${slice})=${slices} proved slices, and one playlist read per slice plus final verification`
+    derivation: `fixture has no add_batch counter; derived from ${source}: 1 initial progressive add_batch + ceil(${addItems}/${slice})=${slices} proved slices`
   };
 }
 
@@ -371,24 +386,23 @@ function unifiedRequests(parsed, checkout) {
   const r = parsed.requests ?? {};
   const addItems = r.add_items ?? 0;
   const derived = r.add_batch == null || r.read_playlist == null
-    ? deriveBaselineCounts(checkout, addItems)
+    ? deriveAddCounts(checkout, addItems)
     : null;
   const requests = {
     spotify_read: r.spotify_read ?? 0,
     search: r.search ?? 0,
-    add_items: addItems,
     add_batch: derived ? derived.add_batch : r.add_batch,
-    read_playlist: derived ? derived.read_playlist : r.read_playlist,
+    read_playlist: r.read_playlist ?? (derived ? derived.read_playlist : 0),
   };
   const request_total = Object.values(requests).reduce((a, b) => a + b, 0);
-  return { requests, request_total, request_derivation: derived ? derived.derivation : null };
+  return { requests, request_total, per_track_work: { add_items: addItems }, request_derivation: derived ? derived.derivation : null };
 }
 
 function assertRequestSchema(records) {
   for (const side of ['baseline', 'candidate']) {
     for (const r of records[side]) {
       const v = r.requests;
-      const ok = ['spotify_read', 'search', 'add_items', 'add_batch', 'read_playlist']
+      const ok = ['spotify_read', 'search', 'add_batch', 'read_playlist']
         .every((key) => Number.isFinite(v[key]) && v[key] > 0);
       if (!ok) fail(`${side} trial ${r.trial}: request counts are null or nonpositive: ${digest(v)}`);
       const sum = Object.values(v).reduce((a, b) => a + b, 0);
@@ -405,6 +419,10 @@ function runReal(opts) {
       fail(`${key} checkout has no native/Cargo.toml: ${checkout}`);
     }
   }
+  const prov = {
+    baseline: provenance(path.resolve(opts.baseline), 'baseline'),
+    candidate: provenance(path.resolve(opts.candidate), 'candidate'),
+  };
   if (!fs.existsSync(BUILD_ROOT)) fs.mkdirSync(BUILD_ROOT, { recursive: true });
   if (!fs.existsSync(EVIDENCE_ROOT)) fs.mkdirSync(EVIDENCE_ROOT, { recursive: true });
   const trials = Number(opts.trials);
@@ -426,6 +444,17 @@ function runReal(opts) {
         fs.mkdirSync(path.join(side.root, dir), { recursive: true });
       }
       side.env = scratchEnv(side.root, path.join(run, 'target', name));
+      const srcCopy = path.join(run, `${name}-src`);
+      fs.cpSync(side.checkout, srcCopy, { recursive: true, filter: (entry) => {
+        const n = path.basename(entry).toLowerCase();
+        return n !== '.git' && n !== 'target' && n !== '.build' && n !== '.worktrees' && n !== '.nstack';
+      } });
+      fs.mkdirSync(path.join(srcCopy, 'native', 'tests'), { recursive: true });
+      fs.copyFileSync(
+        path.join(REPO_ROOT, 'native', 'tests', 'bench_070_parity.rs'),
+        path.join(srcCopy, 'native', 'tests', 'bench_070_parity.rs'),
+      );
+      side.cwd = path.join(srcCopy, 'native');
     }
     const records = { baseline: [], candidate: [] };
     for (let trial = 0; trial < trials; trial += 1) {
@@ -437,7 +466,7 @@ function runReal(opts) {
           fs.rmSync(store, { recursive: true, force: true });
           fs.mkdirSync(store, { recursive: true });
         }
-        const cwd = path.join(side.checkout, 'native');
+        const cwd = side.cwd;
         const runTrial = () => {
           const start = process.hrtime.bigint();
           const child = spawnSync('cargo', TEST_ARGV, { cwd, env: side.env, encoding: 'utf8', windowsHide: true });
@@ -448,14 +477,15 @@ function runReal(opts) {
         let attempt = runTrial();
         process.stderr.write(`bench: trial ${trial + 1}/${trials} ${name} argv=${JSON.stringify(TEST_ARGV)} cwd=${cwd}\n`);
         let flake_retry = null;
-        if (attempt.child.status !== 0 && attempt.failures.length === 1 && attempt.failures[0] === FLAKE_TEST) {
+        if (attempt.child.status !== 0) {
           const first = { exit_code: attempt.child.status, failures: attempt.failures, output_tail: attempt.output.slice(-1500) };
-          process.stderr.write(`bench: flake retry ${name} trial ${trial + 1} ${FLAKE_TEST}\n`);
+          const test = first.failures[0] ?? '<unknown>';
+          process.stderr.write(`bench: retry ${name} trial ${trial + 1} ${test}\n`);
           const retry = runTrial();
           flake_retry = {
             side: name,
             trial: trial + 1,
-            test: FLAKE_TEST,
+            test,
             first,
             retry: { exit_code: retry.child.status, failures: retry.failures, output_tail: retry.output.slice(-1500) },
             accepted: retry.child.status === 0 && retry.failures.length === 0,
@@ -477,7 +507,7 @@ function runReal(opts) {
           requests: unified.requests,
           request_total: unified.request_total,
           request_derivation: unified.request_derivation,
-          per_track_work: { add_items: parsed.requests?.add_items ?? 0 },
+          per_track_work: unified.per_track_work,
           fixture_digest: parsed.fixture_digest,
           inputs_digest: parsed.inputs_digest,
           pacing_digest: parsed.pacing_digest,
@@ -490,6 +520,16 @@ function runReal(opts) {
         });
 
       }
+    }
+    const flake_retries = [...records.baseline, ...records.candidate]
+      .filter((r) => r.flake_retry !== null)
+      .map((r) => r.flake_retry);
+    for (const name of ['baseline', 'candidate']) {
+      const deps = path.join(run, 'target', name, 'deps');
+      const exe = fs.existsSync(deps)
+        ? fs.readdirSync(deps).find((f) => /^bench_070_parity-.*\.exe$/.test(f))
+        : null;
+      prov[name].test_binary = exe ? path.join(deps, exe) : null;
     }
     assertRequestSchema(records);
     const result = evaluate(
@@ -504,9 +544,17 @@ function runReal(opts) {
         candidate_condition: opts.condition,
       },
     );
-    const flake_retries = [...records.baseline, ...records.candidate]
-      .filter((r) => r.flake_retry !== null)
-      .map((r) => r.flake_retry);
+    const failureSides = new Map();
+    for (const fr of flake_retries) {
+      if (!failureSides.has(fr.test)) failureSides.set(fr.test, new Set());
+      failureSides.get(fr.test).add(fr.side);
+    }
+    const oneSided = [...failureSides.entries()].filter(([, s]) => s.size < 2).map(([t]) => t);
+    if (oneSided.length) {
+      result.honest = false;
+      result.ratio = null;
+      result.reasons.push(...oneSided.map((t) => `one-sided failure: ${t}`));
+    }
     const body = {
       ...result,
       schema: 'sp2yt-bench-070/1',
@@ -516,6 +564,7 @@ function runReal(opts) {
       command: { argv: TEST_ARGV, env_keys: Object.keys(sides.baseline.env).sort(), env: sides.baseline.env },
       command_env_by_side: { baseline: sides.baseline.env, candidate: sides.candidate.env },
       build_root: run,
+      provenance: prov,
       request_totals: {
         baseline: { total: records.baseline[0].request_total, split: records.baseline[0].requests, derivation: records.baseline[0].request_derivation },
         candidate: { total: records.candidate[0].request_total, split: records.candidate[0].requests, derivation: records.candidate[0].request_derivation },
