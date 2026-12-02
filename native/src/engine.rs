@@ -16,7 +16,8 @@ const SEARCH_WORKERS_START: usize = 4;
 const SEARCH_WORKERS_MIN: usize = 1;
 const SEARCH_WORKERS_MAX: usize = 10;
 const SOFT_SEARCH_MAX: usize = 8;
-const SHORT_READ_REASON: &str = "not sent - YouTube's playlist read came back short; retry to continue";
+const SHORT_READ_REASON: &str =
+    "not sent - YouTube's playlist read came back short; retry to continue";
 
 /// YouTube playlist cap; a larger plan is split into sequential shards.
 pub const YT_PLAYLIST_CAP: usize = 5000;
@@ -179,7 +180,13 @@ pub fn completion_metric(
 }
 
 /// Additive stage line for the bench harness; existing metric keys are unchanged.
-pub fn stage_metric(spotify_ms: u64, search_ms: u64, rank_ms: u64, add_ms: u64, requests: u64) -> String {
+pub fn stage_metric(
+    spotify_ms: u64,
+    search_ms: u64,
+    rank_ms: u64,
+    add_ms: u64,
+    requests: u64,
+) -> String {
     format!(
         "stage set=inst spotify={spotify_ms}ms search={search_ms}ms rank={rank_ms}ms add={add_ms}ms req={requests}"
     )
@@ -812,8 +819,7 @@ impl Engine {
     }
 
     fn is_slow_failure(err: &AppError) -> bool {
-        matches!(err.kind, ErrKind::Throttle | ErrKind::Transient)
-            || Self::is_throttle(&err.msg)
+        matches!(err.kind, ErrKind::Throttle | ErrKind::Transient) || Self::is_throttle(&err.msg)
     }
 
     fn search_workers(&self) -> usize {
@@ -822,10 +828,12 @@ impl Engine {
     }
 
     fn slow_workers(&self) {
-        let _ = self.search_worker_limit.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
-            let n = n as usize;
-            (n > SEARCH_WORKERS_MIN).then(|| (n - 1) as u64)
-        });
+        let _ = self
+            .search_worker_limit
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                let n = n as usize;
+                (n > SEARCH_WORKERS_MIN).then(|| (n - 1) as u64)
+            });
     }
 
     fn note_floor(rec: &mut Created, entries: &[String], complete: bool) {
@@ -1149,16 +1157,16 @@ impl Engine {
                     cooldowns,
                     retry_after_applied,
                 ));
-            if let Some(p) = progressive.as_deref_mut() {
-                if self.short_read.load(Ordering::SeqCst) {
-                    continue;
+                if let Some(p) = progressive.as_deref_mut() {
+                    if self.short_read.load(Ordering::SeqCst) {
+                        continue;
+                    }
+                    let have = self.lock().plan.len();
+                    if have > p.appended && (!p.flushed || have - p.appended >= TRANSFER_SLICE) {
+                        p.flush(self).await?;
+                        self.phase("search");
+                    }
                 }
-                let have = self.lock().plan.len();
-                if have > p.appended && (!p.flushed || have - p.appended >= TRANSFER_SLICE) {
-                    p.flush(self).await?;
-                    self.phase("search");
-                }
-            }
             }
             pending = next;
         }
@@ -1304,7 +1312,8 @@ impl Engine {
                             AddReply::Unsure(msg) => {
                                 if Self::is_throttle(&msg) {
                                     self.cool_off(&msg).await;
-                                    throttle_wait = (throttle_wait * 2).min(Duration::from_millis(20));
+                                    throttle_wait =
+                                        (throttle_wait * 2).min(Duration::from_millis(20));
                                 }
                                 self.set_slot(
                                     slot,
@@ -1484,11 +1493,7 @@ impl Engine {
                     self.set_slot(slot, Outcome::Added, "");
                 }
             } else if matches!(current, Some(Outcome::Added)) {
-                self.set_slot(
-                    slot,
-                    Outcome::Unverified,
-                    self.unproven_read_reason(),
-                );
+                self.set_slot(slot, Outcome::Unverified, self.unproven_read_reason());
                 let id = plan[slot].clone();
                 self.freeze(rec, &id, 1);
             }
@@ -1960,15 +1965,8 @@ impl Engine {
                     st.row_slot[slot] = Some(start + slot);
                 }
             }
-            self.create_and_send(
-                &key,
-                &shard_title,
-                privacy,
-                None,
-                &plan[start..end],
-                run_id,
-            )
-            .await?;
+            self.create_and_send(&key, &shard_title, privacy, None, &plan[start..end], run_id)
+                .await?;
             if let Some(shard) = self.store.created_load(&key) {
                 links.push(format!("{} — {}", shard.title, shard.url));
             }
@@ -2163,15 +2161,8 @@ impl Engine {
             let result = match self.store.created_load(key) {
                 Some(mut rec) => self.resume(&mut rec, part, &shard_title, run_id).await,
                 None => {
-                    self.create_and_send(
-                        key,
-                        &shard_title,
-                        req.privacy,
-                        None,
-                        part,
-                        run_id,
-                    )
-                    .await
+                    self.create_and_send(key, &shard_title, req.privacy, None, part, run_id)
+                        .await
                 }
             };
             match result {
@@ -2839,7 +2830,9 @@ mod tests {
             "a short read never marks the transfer complete"
         );
         assert!(
-            e.rows_page(125, 1)[0].reason.contains("playlist read came back short"),
+            e.rows_page(125, 1)[0]
+                .reason
+                .contains("playlist read came back short"),
             "the unsent row carries the retryable reason"
         );
     }
