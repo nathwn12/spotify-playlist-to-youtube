@@ -11,7 +11,7 @@ const EVIDENCE_ROOT = path.join(REPO_ROOT, '.nstack', 'evidence');
 const MODELED_DELAY_MS = 5;
 const EXPECTED = {
   baseline: { sha: 'e6231ab7be92dd4a3e1d65d9a9432926aa0ab05c', version: '0.6.0' },
-  candidate: { sha: 'f84d9560279844d515700d88bd65e4c16654df49', version: '0.7.0' },
+  candidate: { sha: '861429c5bfa80fdb7b4f474827dd6585a8d6f5fb', version: '0.7.0' },
 };
 const FLAKE_TEST = 'stale_saved_cookie_is_demoted_and_replaced_by_a_newer_valid_one';
 const TEST_ARGV = ['test', '--release', '--locked', '--test', 'bench_070_parity', '--', '--nocapture'];
