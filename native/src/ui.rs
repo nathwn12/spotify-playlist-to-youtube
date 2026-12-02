@@ -262,6 +262,7 @@ pub struct App {
     last_outcome_rebuild: Option<Instant>,
     filtered: Vec<usize>,
     filtered_source: Option<String>,
+    chip_counts: [usize; 6],
     results: HashMap<String, ItemResults>,
     filter: usize,
     scroll_offset: f32,
@@ -430,6 +431,7 @@ pub fn run() -> eframe::Result<()> {
                 last_outcome_rebuild: None,
                 filtered: Vec::new(),
                 filtered_source: None,
+                chip_counts: [0; 6],
                 results: HashMap::new(),
                 filter: 0,
                 scroll_offset: 0.0,
@@ -465,6 +467,7 @@ pub fn run() -> eframe::Result<()> {
             if crate::demo_mode() {
                 app.seed_demo(DEMO_URL);
             }
+            app.request_detection();
             Ok(Box::new(app))
         }),
     )
@@ -556,6 +559,7 @@ impl App {
             last_outcome_rebuild: None,
             filtered: Vec::new(),
             filtered_source: None,
+            chip_counts: [0; 6],
             results: HashMap::new(),
             filter: 0,
             scroll_offset: 0.0,
@@ -912,11 +916,29 @@ impl App {
             self.set_notice("Cancel the current transfer first", false);
             return;
         }
+        let Some(item) = self.queue.get(index).cloned() else {
+            return;
+        };
+        let title = if item.name == "Reading playlist" {
+            None
+        } else {
+            Some(item.name.clone())
+        };
+        match self.engine.start(item.url, title, self.settings.privacy) {
+            Ok(run_id) => {
+                self.run_id = run_id;
+                self.active_index = Some(index);
+                self.queue_running = true;
+                self.queue_started = Some(Instant::now());
+                self.run_started = Some(Instant::now());
+            }
+            Err(error) => {
+                self.set_notice(error.msg, true);
+                return;
+            }
+        }
         self.queue[index].status = QueueStatus::Queued;
         self.queue[index].resumable = false;
-        if self.run_id != 0 {
-            self.engine.retry_now(self.run_id);
-        }
         self.save_state();
     }
 
@@ -1134,6 +1156,16 @@ impl App {
                 self.save_state();
             }
         }
+    }
+
+    fn request_detection(&self) {
+        let tx = self.reply_tx.clone();
+        self.rt.spawn(async move {
+            let _ = tx.send(Reply {
+                generation: 0,
+                kind: ReplyKind::Detected(backends::detect_cookie()),
+            });
+        });
     }
 
     fn poll_replies(&mut self) {
@@ -1440,28 +1472,30 @@ impl App {
 
     fn rebuild_filtered(&mut self) {
         let filter = logic::Filter(self.filter);
-        self.filtered = if self.active_index.is_some() {
-            self.outcomes
-                .iter()
-                .enumerate()
-                .filter(|(_, outcome)| filter.matches(outcome))
-                .map(|(index, _)| index)
-                .collect()
+        let outcomes: Vec<Outcome> = if self.active_index.is_some() {
+            self.outcomes.clone()
         } else {
-            let rows = self
-                .selected
+            self.selected
                 .and_then(|index| self.queue.get(index))
                 .and_then(|item| self.results.get(&item.id))
-                .map(|result| result.rows.as_slice());
-            rows.map(|rows| {
-                rows.iter()
-                    .enumerate()
-                    .filter(|(_, row)| filter.matches(&row.outcome))
-                    .map(|(index, _)| index)
-                    .collect()
-            })
-            .unwrap_or_default()
+                .map(|result| result.rows.iter().map(|row| row.outcome.clone()).collect())
+                .unwrap_or_default()
         };
+        let mut counts = [0usize; 6];
+        for outcome in &outcomes {
+            for index in 0..6 {
+                if logic::Filter(index).matches(outcome) {
+                    counts[index] += 1;
+                }
+            }
+        }
+        self.chip_counts = counts;
+        self.filtered = outcomes
+            .iter()
+            .enumerate()
+            .filter(|(_, outcome)| filter.matches(outcome))
+            .map(|(index, _)| index)
+            .collect();
     }
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
@@ -1871,7 +1905,13 @@ impl App {
                 self.region("destination", response.rect);
                 ui.add_space(4.0);
             }
-            if !self.view.live && !self.view.summary.is_empty() {
+            let retained_selected = self.active_index.is_none()
+                && self
+                    .selected
+                    .and_then(|index| self.queue.get(index))
+                    .and_then(|item| self.results.get(&item.id))
+                    .is_some();
+            if !self.view.live && !self.view.summary.is_empty() && !retained_selected {
                 ui.colored_label(theme::DONE, &self.view.summary);
                 ui.add_space(4.0);
             }
@@ -1973,7 +2013,19 @@ impl App {
                     );
                     let (done, total) = retained
                         .as_ref()
-                        .map(|result| (result.rows.len(), result.rows.len()))
+                        .map(|result| {
+                            let landed = result
+                                .rows
+                                .iter()
+                                .filter(|row| {
+                                    matches!(
+                                        row.outcome,
+                                        Outcome::Added | Outcome::Matched | Outcome::Duplicate
+                                    )
+                                })
+                                .count();
+                            (landed, result.rows.len())
+                        })
                         .unwrap_or((self.view.done, self.view.total));
                     theme::mono(ui, &logic::format_progress(done, total), theme::MUTED);
                     let (added, skipped, attention) = retained
@@ -2001,8 +2053,14 @@ impl App {
                     }
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let phase = if retained.is_some() {
-                        "finished".to_owned()
+                    let phase = if let Some(result) = &retained {
+                        logic::retained_status_label(
+                            self.queue
+                                .get(index)
+                                .map(|item| item.status)
+                                .unwrap_or(QueueStatus::Queued),
+                        )
+                        .to_owned()
                     } else {
                         logic::live_phase(&self.view)
                     };
@@ -2024,11 +2082,24 @@ impl App {
             };
             ui.painter().rect_filled(rule, 1.0, ink);
             ui.add_space(8.0);
+            let total = retained.as_ref().map(|result| result.rows.len()).unwrap_or(self.outcomes.len());
+            ui.colored_label(
+                theme::FAINT,
+                format!(
+                    "showing {} of {} · {}",
+                    self.filtered.len(),
+                    total,
+                    logic::Filter(self.filter).label()
+                ),
+            );
             if self.filtered.is_empty() {
                 let empty = if retained.is_some() {
-                    "No rows match this filter"
+                    format!(
+                        "No rows match {} — choose All or Alt+1",
+                        logic::Filter(self.filter).label()
+                    )
                 } else {
-                    "Waiting for the first result"
+                    "Waiting for the first result".to_owned()
                 };
                 ui.colored_label(theme::FAINT, empty);
                 return;
@@ -2208,8 +2279,12 @@ impl App {
                                 if ui
                                     .add_sized(
                                         [chip_width, 36.0],
-                                        Button::new(logic::Filter(index).label())
-                                            .selected(index == self.filter),
+                                        Button::new(format!(
+                                            "{} {}",
+                                            logic::Filter(index).label(),
+                                            self.chip_counts[index]
+                                        ))
+                                        .selected(index == self.filter),
                                     )
                                     .clicked()
                                 {
@@ -2952,6 +3027,14 @@ impl App {
         self.poll_replies();
         self.poll_clipboard(Some(ctx), false);
         if self
+            .last_detection
+            .map(|then| then.elapsed() >= Duration::from_secs(5))
+            .unwrap_or(true)
+        {
+            self.last_detection = Some(Instant::now());
+            self.request_detection();
+        }
+        if self
             .success_banner
             .as_ref()
             .map(|(_, at)| at.elapsed() >= Duration::from_secs(6))
@@ -3113,6 +3196,17 @@ impl App {
     #[cfg(test)]
     pub fn test_notice_failed(&self) -> bool {
         self.notice_failed
+    }
+    #[cfg(test)]
+    pub fn test_mark_resumable(&mut self, index: usize) {
+        if let Some(item) = self.queue.get_mut(index) {
+            item.status = logic::QueueStatus::Cancelled;
+            item.resumable = true;
+        }
+    }
+    #[cfg(test)]
+    pub fn test_resume(&mut self, index: usize) {
+        self.resume_item(index);
     }
     #[cfg(test)]
     pub fn test_active_elapsed(&self) -> Option<Duration> {
