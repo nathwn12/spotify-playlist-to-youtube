@@ -1792,6 +1792,21 @@ impl App {
         egui::CentralPanel::default().show(ctx, |ui| {
             self.region("central_rect", ui.available_rect_before_wrap());
             ui.spacing_mut().item_spacing.y = 0.0;
+            let destination = logic::destination(&self.view);
+            if !destination.label.is_empty() {
+                let line = format!("Destination: {}", destination.label);
+                let response = if destination.link.is_empty() {
+                    ui.colored_label(theme::MUTED, line)
+                } else {
+                    ui.hyperlink_to(line, &destination.link)
+                };
+                self.region("destination", response.rect);
+                ui.add_space(4.0);
+            }
+            if !self.view.live && !self.view.summary.is_empty() {
+                ui.colored_label(theme::DONE, &self.view.summary);
+                ui.add_space(4.0);
+            }
             let Some(index) = self.active_index.or(self.selected).or_else(|| {
                 self.queue
                     .iter()
@@ -1878,6 +1893,12 @@ impl App {
                         ui,
                         &logic::format_progress(self.view.done, self.view.total),
                         theme::MUTED,
+                    );
+                    let (added, skipped, attention) = logic::live_counts(&self.view);
+                    theme::mono(
+                        ui,
+                        &format!("{added} added · {skipped} skipped · {attention} need a look"),
+                        theme::FAINT,
                     );
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

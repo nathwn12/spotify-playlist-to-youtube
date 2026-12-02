@@ -105,6 +105,30 @@ pub fn state_label(view: &RunView, checking_cookie: bool) -> String {
     "idle".to_owned()
 }
 
+/// The destination a run created, shown as soon as the engine publishes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Destination {
+    pub label: String,
+    pub link: String,
+}
+
+pub fn destination(view: &RunView) -> Destination {
+    let value = if !view.playlist_url.trim().is_empty() {
+        view.playlist_url.trim()
+    } else {
+        view.playlist_id.trim()
+    };
+    let link = if value.starts_with("http://") || value.starts_with("https://") {
+        value.to_owned()
+    } else {
+        String::new()
+    };
+    Destination {
+        label: value.to_owned(),
+        link,
+    }
+}
+
 pub fn group_digits(n: usize) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
