@@ -338,7 +338,7 @@ async fn lost_create_reply_is_an_ambiguous_terminal_state_and_never_replayed() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn one_global_duplicate_answer_never_skips_ninety_nine_ids() {
+async fn one_global_duplicate_answer_never_skips_fifty_nine_ids() {
     let (state, _store, engine) = setup();
     state.lock().unwrap().global_duplicate_batch = Some(1);
     engine.start(URL.into(), None, Privacy::Private).unwrap();

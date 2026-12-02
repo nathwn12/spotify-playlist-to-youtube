@@ -2829,8 +2829,8 @@ mod tests {
             "the ledger is published incrementally"
         );
         assert!(
-            yt.batches().iter().all(|(n, w)| *n <= 25 && *w == 1),
-            "batches stay at 25 queries / 1 worker"
+            yt.batches().iter().all(|(n, w)| *n == 1 && *w == 1),
+            "one paced query per batch / one worker"
         );
         let rec = store.created_load("sp").unwrap();
         assert_eq!(rec.plan.len(), 5000);
