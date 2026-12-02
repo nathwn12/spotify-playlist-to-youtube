@@ -43,7 +43,7 @@ The version cell is `native/Cargo.toml`; released versions are the dated heading
 
 Queue as many playlists as you like; they transfer one after another. Cancel stops at the next safe boundary and the card becomes resumable, and a run interrupted by closing the app comes back as interrupted rather than done — resume re-attaches to the playlist it already created instead of adding everything twice.
 
-The connect sheet also holds the advanced controls: privacy (Private, Unlisted or Public), a watch folder for cookie exports, the row filters, the audit tail, and Reset.
+The connect sheet also holds the advanced controls: privacy (Private, Unlisted or Public), the row filters, the audit tail, and Reset.
 
 ## Configure it
 
@@ -51,8 +51,7 @@ The connect sheet also holds the advanced controls: privacy (Private, Unlisted o
 | --- | --- | --- | --- |
 | YouTube Music cookie | Connect sheet | Unset | Detected on Desktop or Downloads, or chosen by hand, or pasted; DPAPI-encrypted; Replace and Remove sit on the sheet |
 | Privacy | Connect sheet | Private | Private, Unlisted or Public, applied to the playlist it creates |
-| Watch folder | Connect sheet | Desktop and Downloads | One extra folder searched for a cookie export |
-| Filters | Connect sheet | All rows | Narrows the manifest to one outcome |
+| Filters | Connect sheet | All rows | Narrows retained results to one outcome |
 
 ## Requirements
 

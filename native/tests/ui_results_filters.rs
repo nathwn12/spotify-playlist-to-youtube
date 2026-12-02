@@ -1,0 +1,651 @@
+extern crate sp2yt;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::thread::sleep;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use eframe::egui::{self, epaint::Shape, Rect, Vec2};
+use sp2yt::model::{
+    AddReply, Candidate, CreateReply, Created, Outcome, Playlist, PlaylistRead, Privacy, Result,
+    Row, RunView, Settings, SharedSpotify, SharedStore, SharedYt, SpotifyApi, Store, Track,
+    TransferControl, YtApi,
+};
+
+pub use sp2yt::{engine, matching, model, spotify, store, youtube};
+
+pub(crate) fn log_line(_line: &str) {}
+pub(crate) fn open_url(_url: &str) {}
+pub(crate) fn read_text_file(_path: &Path) -> std::io::Result<String> {
+    Ok(String::new())
+}
+pub(crate) fn smoke_mode() -> bool {
+    false
+}
+pub(crate) fn demo_mode() -> bool {
+    false
+}
+pub(crate) fn load_queue() -> Option<String> {
+    None
+}
+pub(crate) fn save_queue(_text: &str) -> std::io::Result<()> {
+    Ok(())
+}
+pub(crate) fn queue_file_path() -> PathBuf {
+    PathBuf::new()
+}
+pub(crate) fn save_cover(_name: &str, _bytes: &[u8]) -> std::io::Result<()> {
+    Ok(())
+}
+pub(crate) fn load_cover(_name: &str) -> Option<Vec<u8>> {
+    None
+}
+pub(crate) fn save_accent(_name: &str, _rgb: &[u8; 3]) -> std::io::Result<()> {
+    Ok(())
+}
+pub(crate) fn load_accent(_name: &str) -> Option<[u8; 3]> {
+    None
+}
+pub(crate) fn cover_dir_display() -> String {
+    "covers".to_owned()
+}
+pub(crate) fn cover_file_count() -> usize {
+    0
+}
+
+#[path = "../src/ui.rs"]
+mod ui;
+
+#[derive(Default)]
+struct FakeStore;
+
+impl Store for FakeStore {
+    fn settings(&self) -> Settings {
+        Settings::default()
+    }
+    fn save_settings(&self, _settings: &Settings) -> Result<()> {
+        Ok(())
+    }
+    fn vault_get(&self, _site: &str) -> Option<String> {
+        None
+    }
+    fn vault_set(&self, _site: &str, _cookie: &str, _source: &str) -> Result<()> {
+        Ok(())
+    }
+    fn vault_remove(&self, _site: &str) -> Result<()> {
+        Ok(())
+    }
+    fn created_load(&self, _spotify_id: &str) -> Option<Created> {
+        None
+    }
+    fn created_save(&self, _created: &Created) -> Result<()> {
+        Ok(())
+    }
+    fn created_clear(&self, _spotify_id: &str) -> Result<()> {
+        Ok(())
+    }
+    fn search_cache_get(&self, _key: &str) -> Option<Vec<Candidate>> {
+        None
+    }
+    fn search_cache_put(&self, _key: &str, _candidates: &[Candidate]) -> Result<()> {
+        Ok(())
+    }
+    fn log(&self, _event: &str, _detail: &str) {}
+    fn log_tail(&self, _n: usize) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+struct FakeYt;
+
+#[async_trait]
+impl YtApi for FakeYt {
+    async fn search(&self, _query: &str) -> Result<Vec<Candidate>> {
+        Ok(Vec::new())
+    }
+    async fn search_batch(
+        &self,
+        queries: Vec<String>,
+        _workers: usize,
+    ) -> Vec<Result<Vec<Candidate>>> {
+        vec![Ok(Vec::new()); queries.len()]
+    }
+    async fn create_playlist(
+        &self,
+        _title: &str,
+        _privacy: Privacy,
+        _video_ids: &[String],
+    ) -> Result<CreateReply> {
+        Ok(CreateReply::default())
+    }
+    async fn add_one(&self, _playlist_id: &str, _video_id: &str) -> Result<AddReply> {
+        Ok(AddReply::Added)
+    }
+    async fn add_batch(&self, playlist_id: &str, ids: &[String]) -> Result<Vec<AddReply>> {
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            out.push(self.add_one(playlist_id, id).await?);
+        }
+        Ok(out)
+    }
+    async fn read_playlist(&self, _playlist_id: &str) -> Result<PlaylistRead> {
+        Ok(PlaylistRead::default())
+    }
+    async fn set_cover(&self, _playlist_id: &str, _cover_url: &str) -> Result<()> {
+        Ok(())
+    }
+    async fn check_cookie(&self, _cookie: &str) -> Result<()> {
+        Ok(())
+    }
+}
+
+struct FakeSpotify;
+
+#[async_trait]
+impl SpotifyApi for FakeSpotify {
+    async fn fetch_playlist(&self, _url: &str) -> Result<Playlist> {
+        Ok(Playlist::default())
+    }
+}
+
+#[derive(Default)]
+struct EngineState {
+    view: RunView,
+    rows: Vec<Row>,
+}
+
+struct FakeEngine {
+    state: Mutex<EngineState>,
+    rows_by_id: HashMap<String, Vec<Row>>,
+}
+
+impl FakeEngine {
+    fn finish(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.view.live = false;
+        state.view.phase = "adding".to_owned();
+        state.view.done = state.view.total;
+        state.view.summary = format!("added {} of {}", state.view.done, state.view.total);
+        state.view.counts = counts_of(&state.rows);
+    }
+
+    fn fail(&self, message: &str) {
+        let mut state = self.state.lock().unwrap();
+        state.view.live = false;
+        state.view.error = Some(message.to_owned());
+        state.view.summary.clear();
+    }
+}
+
+impl TransferControl for FakeEngine {
+    fn start(&self, url: String, _title: Option<String>, _privacy: Privacy) -> Result<u64> {
+        let id = url.rsplit('/').next().unwrap_or_default().to_owned();
+        let rows = self.rows_by_id.get(&id).cloned().unwrap_or_default();
+        let mut state = self.state.lock().unwrap();
+        state.view = RunView {
+            run_id: 7,
+            live: true,
+            phase: "adding".to_owned(),
+            total: rows.len(),
+            done: 0,
+            ..RunView::default()
+        };
+        state.rows = rows;
+        Ok(7)
+    }
+    fn cancel(&self, _run_id: u64) {}
+    fn retry_now(&self, _run_id: u64) {}
+    fn snapshot(&self) -> RunView {
+        self.state.lock().unwrap().view.clone()
+    }
+    fn rows_page(&self, start: usize, len: usize) -> Vec<Row> {
+        let rows = &self.state.lock().unwrap().rows;
+        if start >= rows.len() {
+            return Vec::new();
+        }
+        rows[start..(start + len).min(rows.len())].to_vec()
+    }
+    fn row_count(&self) -> usize {
+        self.state.lock().unwrap().rows.len()
+    }
+    fn rows_version(&self) -> u64 {
+        1
+    }
+    fn reset(&self) -> Result<()> {
+        Ok(())
+    }
+}
+
+fn counts_of(rows: &[Row]) -> sp2yt::model::Counts {
+    let mut counts = sp2yt::model::Counts::default();
+    for row in rows {
+        match row.outcome {
+            Outcome::Added => counts.added += 1,
+            Outcome::Matched => counts.matched += 1,
+            Outcome::Skipped => counts.skipped += 1,
+            Outcome::Duplicate => counts.duplicate += 1,
+            Outcome::Refused => counts.refused += 1,
+            Outcome::NotSent => counts.not_sent += 1,
+            Outcome::Unverified => counts.unverified += 1,
+            Outcome::Pending | Outcome::Searching => {}
+        }
+    }
+    counts
+}
+
+fn result_row(index: usize, title: &str, outcome: Outcome) -> Row {
+    Row {
+        index,
+        track: Track {
+            title: title.to_owned(),
+            artist: "Artist".to_owned(),
+            ..Track::default()
+        },
+        outcome,
+        video_id: None,
+        reason: String::new(),
+    }
+}
+
+fn fixture_rows() -> HashMap<String, Vec<Row>> {
+    let mut rows = HashMap::new();
+    rows.insert(
+        "0".to_owned(),
+        vec![
+            result_row(0, "Row Added", Outcome::Added),
+            result_row(1, "Row Matched", Outcome::Matched),
+            result_row(2, "Row Skipped", Outcome::Skipped),
+            result_row(3, "Row Duplicate", Outcome::Duplicate),
+            result_row(4, "Row Refused", Outcome::Refused),
+            result_row(5, "Row NotSent", Outcome::NotSent),
+        ],
+    );
+    rows.insert(
+        "1".to_owned(),
+        vec![
+            result_row(0, "Second Added", Outcome::Added),
+            result_row(1, "Second Added Too", Outcome::Added),
+        ],
+    );
+    rows
+}
+
+fn window() -> Rect {
+    Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(1024.0, 720.0))
+}
+
+fn frame(app: &mut ui::App, ctx: &egui::Context, events: Vec<egui::Event>) -> Vec<String> {
+    let input = egui::RawInput {
+        screen_rect: Some(window()),
+        events,
+        ..Default::default()
+    };
+    let output = ctx.run(input, |ctx| app.test_draw(ctx));
+    output
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            Shape::Text(text) => Some(text.galley.text().to_owned()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn click(app: &mut ui::App, ctx: &egui::Context, at: egui::Pos2) {
+    frame(
+        app,
+        ctx,
+        vec![
+            egui::Event::PointerMoved(at),
+            egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    frame(
+        app,
+        ctx,
+        vec![egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+}
+
+fn card_center(app: &ui::App, index: usize) -> egui::Pos2 {
+    let last = app.regions.get("card").expect("no card region");
+    let step = 60.0_f32;
+    egui::pos2(
+        last.center().x,
+        last.center().y - (step * (app.test_queue_len() - 1 - index) as f32),
+    )
+}
+
+fn chip_center(app: &ui::App, ctx: &egui::Context, index: usize) -> egui::Pos2 {
+    let row = *app.regions.get("chips").expect("no chip region");
+    let spacing = ctx.style().spacing.item_spacing.y;
+    let step = 36.0 + spacing;
+    let first_row = egui::Rect::from_min_size(egui::pos2(row.min.x, row.min.y - step), row.size());
+    let target = if index < 3 { first_row } else { row };
+    let chip_width = ((target.width() - 16.0) / 3.0).max(64.0);
+    let column = index % 3;
+    egui::pos2(
+        target.min.x + chip_width * (column as f32 + 0.5),
+        target.center().y,
+    )
+}
+
+fn result_titles(texts: &[String]) -> Vec<String> {
+    let mut titles: Vec<String> = texts
+        .iter()
+        .filter(|text| text.starts_with("Row ") || text.starts_with("Second "))
+        .cloned()
+        .collect();
+    titles.sort();
+    titles.dedup();
+    titles
+}
+
+fn app_with_runs() -> (ui::App, Arc<FakeEngine>, egui::Context) {
+    let runtime = Arc::new(
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let rows = fixture_rows();
+    let engine = Arc::new(FakeEngine {
+        state: Mutex::new(EngineState::default()),
+        rows_by_id: rows,
+    });
+    let engine_trait: Arc<dyn TransferControl> = engine.clone();
+    let mut app = ui::App::test_app_with_start(
+        Arc::new(FakeStore),
+        Arc::new(FakeYt),
+        Arc::new(FakeSpotify),
+        engine_trait,
+        runtime,
+        ui::logic::blank_persisted(),
+        Settings::default(),
+    );
+    app.test_seed_queue(2);
+    app.test_set_saved_cookie_file(
+        "# Netscape HTTP Cookie File\n.music.youtube.com\tTRUE\t/\tTRUE\t2147483647\tSAPISID\tvalue\n",
+        "clipboard",
+        PathBuf::from("cookies.txt"),
+    );
+    app.test_set_sheet(true);
+    let ctx = egui::Context::default();
+    frame(&mut app, &ctx, vec![]);
+    let transfer = *app.regions.get("primary").expect("no Transfer button");
+    click(&mut app, &ctx, transfer.center());
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.test_active_index(), Some(0), "run 0 did not start");
+
+    engine.finish();
+    sleep(Duration::from_millis(320));
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.test_active_index(), Some(1), "run 1 did not start");
+
+    engine.finish();
+    sleep(Duration::from_millis(320));
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.test_active_index(), None, "run 1 did not finish");
+    (app, engine, ctx)
+}
+
+#[test]
+fn terminal_results_survive_card_switches_and_repaint() {
+    let (mut app, _engine, ctx) = app_with_runs();
+    let expected = vec![
+        "Row Added".to_owned(),
+        "Row Duplicate".to_owned(),
+        "Row Matched".to_owned(),
+        "Row NotSent".to_owned(),
+        "Row Refused".to_owned(),
+        "Row Skipped".to_owned(),
+    ];
+
+    let second = card_center(&app, 1);
+    click(&mut app, &ctx, second);
+    let texts = frame(&mut app, &ctx, vec![]);
+    assert_eq!(
+        result_titles(&texts),
+        vec!["Second Added".to_owned(), "Second Added Too".to_owned()],
+        "second run results were not retained: {texts:?}"
+    );
+
+    let first = card_center(&app, 0);
+    click(&mut app, &ctx, first);
+    let texts = frame(&mut app, &ctx, vec![]);
+    assert_eq!(
+        result_titles(&texts),
+        expected,
+        "first run results were lost after switching back: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|line| line == "Reading playlist"),
+        "a finished card fell back to preview dots: {texts:?}"
+    );
+    let repainted = frame(&mut app, &ctx, vec![]);
+    assert_eq!(
+        result_titles(&repainted),
+        expected,
+        "repaint lost the retained rows"
+    );
+}
+
+#[test]
+fn each_chip_narrows_the_retained_manifest_to_its_exact_rows() {
+    let (mut app, _engine, ctx) = app_with_runs();
+    let cases: [(usize, &[&str]); 6] = [
+        (
+            0,
+            &[
+                "Row Added",
+                "Row Duplicate",
+                "Row Matched",
+                "Row NotSent",
+                "Row Refused",
+                "Row Skipped",
+            ],
+        ),
+        (1, &["Row Added"]),
+        (2, &["Row Matched"]),
+        (3, &["Row Skipped"]),
+        (4, &["Row Duplicate"]),
+        (5, &["Row NotSent", "Row Refused"]),
+    ];
+    for (chip, expected) in cases {
+        let at = chip_center(&app, &ctx, chip);
+        click(&mut app, &ctx, at);
+        let texts = frame(&mut app, &ctx, vec![]);
+        let mut want: Vec<String> = expected.iter().map(|title| (*title).to_owned()).collect();
+        want.sort();
+        assert_eq!(
+            result_titles(&texts),
+            want,
+            "chip {chip} showed the wrong rows: {texts:?}"
+        );
+    }
+
+    let all = chip_center(&app, &ctx, 0);
+    click(&mut app, &ctx, all);
+    let second = card_center(&app, 1);
+    click(&mut app, &ctx, second);
+    let texts = frame(&mut app, &ctx, vec![]);
+    assert_eq!(
+        result_titles(&texts),
+        vec!["Second Added".to_owned(), "Second Added Too".to_owned()],
+        "filter must follow the selected card"
+    );
+    let matched = chip_center(&app, &ctx, 2);
+    click(&mut app, &ctx, matched);
+    let texts = frame(&mut app, &ctx, vec![]);
+    assert!(
+        result_titles(&texts).is_empty(),
+        "Matched must be empty on the second run: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|line| line.contains("No rows match")),
+        "an empty filter needs an explicit empty state: {texts:?}"
+    );
+}
+
+
+fn app_for_one_run() -> (ui::App, Arc<FakeEngine>, egui::Context) {
+    let runtime = Arc::new(
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let engine = Arc::new(FakeEngine {
+        state: Mutex::new(EngineState::default()),
+        rows_by_id: fixture_rows(),
+    });
+    let engine_trait: Arc<dyn TransferControl> = engine.clone();
+    let mut app = ui::App::test_app_with_start(
+        Arc::new(FakeStore),
+        Arc::new(FakeYt),
+        Arc::new(FakeSpotify),
+        engine_trait,
+        runtime,
+        ui::logic::blank_persisted(),
+        Settings::default(),
+    );
+    app.test_seed_queue(1);
+    app.test_set_saved_cookie_file(
+        "# Netscape HTTP Cookie File\n.music.youtube.com\tTRUE\t/\tTRUE\t2147483647\tSAPISID\tvalue\n",
+        "clipboard",
+        PathBuf::from("cookies.txt"),
+    );
+    let ctx = egui::Context::default();
+    frame(&mut app, &ctx, vec![]);
+    (app, engine, ctx)
+}
+
+fn accept_transfer(app: &mut ui::App, ctx: &egui::Context) {
+    let transfer = *app.regions.get("primary").expect("no Transfer button");
+    click(app, ctx, transfer.center());
+    frame(app, ctx, vec![]);
+    assert_eq!(app.test_active_index(), Some(0), "Transfer was not accepted");
+}
+
+#[test]
+fn elapsed_starts_at_the_accepted_click_and_freezes_at_terminal() {
+    let (mut app, engine, ctx) = app_for_one_run();
+    accept_transfer(&mut app, &ctx);
+    let started = app.test_active_elapsed().expect("no running elapsed");
+    assert!(started < Duration::from_millis(200));
+    sleep(Duration::from_millis(150));
+    let running_text = frame(&mut app, &ctx, vec![]);
+    let later = app.test_active_elapsed().expect("running elapsed vanished");
+    assert!(later >= started + Duration::from_millis(100), "elapsed did not advance");
+    assert!(
+        running_text.iter().any(|line| line.starts_with("Elapsed ")),
+        "running elapsed was not displayed: {running_text:?}"
+    );
+
+    engine.finish();
+    sleep(Duration::from_millis(320));
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.test_active_index(), None);
+    let frozen = app.test_result_elapsed(0).expect("terminal elapsed was lost");
+    assert!(frozen >= later, "terminal elapsed went backwards");
+    sleep(Duration::from_millis(150));
+    let texts = frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.test_result_elapsed(0), Some(frozen), "frozen elapsed moved");
+    assert!(
+        texts.iter().any(|line| line.starts_with("Elapsed ")),
+        "terminal elapsed was not displayed: {texts:?}"
+    );
+    assert_eq!(
+        app.test_queue_status(0),
+        ui::logic::QueueStatus::Attention,
+        "the refused rows must stay in the attention bucket"
+    );
+}
+
+#[test]
+fn partial_failure_and_cancel_both_freeze_elapsed() {
+    let (mut app, engine, ctx) = app_for_one_run();
+    accept_transfer(&mut app, &ctx);
+    engine.fail("partial failure");
+    sleep(Duration::from_millis(320));
+    frame(&mut app, &ctx, vec![]);
+    let failed = app.test_result_elapsed(0).expect("failed run elapsed was lost");
+    assert_eq!(app.test_queue_status(0), ui::logic::QueueStatus::Failed);
+    sleep(Duration::from_millis(120));
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.test_result_elapsed(0), Some(failed));
+
+    let (mut app, _engine, ctx) = app_for_one_run();
+    accept_transfer(&mut app, &ctx);
+    let cancel = *app.regions.get("cancel").expect("no Cancel button");
+    click(&mut app, &ctx, cancel.center());
+    frame(&mut app, &ctx, vec![]);
+    let cancelled = app.test_result_elapsed(0).expect("cancelled elapsed was lost");
+    assert_eq!(
+        app.test_queue_status(0),
+        ui::logic::QueueStatus::Cancelled
+    );
+    sleep(Duration::from_millis(120));
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.test_result_elapsed(0), Some(cancelled));
+}
+
+#[test]
+fn row_x_removes_only_that_items_results_and_clear_queue_removes_the_rest() {
+    let (mut app, _engine, ctx) = app_with_runs();
+    assert_eq!(
+        app.test_result_keys(),
+        vec!["fixture-0".to_owned(), "fixture-1".to_owned()]
+    );
+    let last_card = *app.regions.get("card").expect("no card region");
+    let first_card = egui::Rect::from_min_size(
+        egui::pos2(last_card.min.x, last_card.min.y - 60.0),
+        last_card.size(),
+    );
+    click(
+        &mut app,
+        &ctx,
+        egui::pos2(first_card.right() - 26.0, first_card.center().y),
+    );
+    let texts = frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.test_queue_len(), 1, "row X did not remove the card");
+    assert_eq!(app.test_result_keys(), vec!["fixture-1".to_owned()]);
+    assert!(
+        result_titles(&texts).iter().any(|title| title.starts_with("Second ")),
+        "the remaining row must still show its retained results: {texts:?}"
+    );
+
+    let clear = *app.regions.get("clear").expect("no Clear queue button");
+    click(&mut app, &ctx, clear.center());
+    let texts = frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.test_queue_len(), 0, "Clear queue left cards behind");
+    assert!(app.test_result_keys().is_empty(), "Clear queue left results behind");
+    assert!(
+        result_titles(&texts).is_empty(),
+        "cleared results were still painted: {texts:?}"
+    );
+}
+
+#[test]
+fn connect_sheet_has_no_watch_folder_control() {
+    let (mut app, _engine, ctx) = app_with_runs();
+    let texts = frame(&mut app, &ctx, vec![]);
+    assert!(
+        !texts.iter().any(|line| {
+            line.contains("Watch folder") || line.contains("optional folder")
+        }),
+        "the watch folder control survived: {texts:?}"
+    );
+}
