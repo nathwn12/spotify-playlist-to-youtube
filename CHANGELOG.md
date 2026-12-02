@@ -9,9 +9,10 @@ Local build only: no tag, no release, no upload.
 
 ### Changed
 
-- Native speed work is measurable: search is bounded and concurrent inside the endpoint's documented 25-query / 10-worker envelope, and matches go out in ordered batches instead of one add per song. Request pace and backoff are preserved; the gain removes serialization and duplicate work, not provider limits.
+- The real gains are ordered batched appends, create-before-search and eliminating duplicate work — not a higher request rate. Search request pace is UNCHANGED from baseline: one search HTTP request per the existing 1 s pace. The documented local 25-query / 10-worker envelope is not upstream rate authorization; pace, backoff and limits are preserved.
 - The destination playlist is created before song search starts, so its id and progress reach the window early instead of after the whole plan has been searched. The empty-create request omits `videoIds`, the evidenced empty-playlist form; provider behaviour for this internal route is unverified, and a rejected create or a reply with no id surfaces the existing write error with no second or blind create.
-- 100x is a measured target, not an achieved result. Honest, credential-free baseline/candidate medians and ratios are reported separately by `scripts/bench-070.mjs`, which requires identical fixtures, inputs, trial counts and exact video-id parity before it prints a ratio.
+- 100x is a measured target, NOT demonstrated. The credential-free fixture ratio measured by `scripts/bench-070.mjs` is ~1x (0.990597, one-trial smoke with first-compile time included): the fixture does not exercise network pacing or batched HTTP appends. The harness still requires identical fixtures, inputs, trial counts and exact video-id parity before it prints a ratio.
+- A batched add reply that carries a single global status is Unsure for every id in that batch, never Duplicate or Skipped; a lost create reply is an ambiguous terminal state and is never replayed as a second playlist. Both paths are tested.
 
 ### Known limits
 
