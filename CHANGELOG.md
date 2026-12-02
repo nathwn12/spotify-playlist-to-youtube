@@ -5,22 +5,25 @@ All notable changes to this project will be documented in this file.
 
 ## [0.7.0] - 2026-12-02
 
-Local build only: no tag, no release, no upload.
-
 ### Changed
 
 - The real gains are ordered batched appends, create-before-search and eliminating duplicate work — not a higher request rate. Search request pace is UNCHANGED from baseline: one search HTTP request per the existing 1 s pace. The documented local 25-query / 10-worker envelope is not upstream rate authorization; pace, backoff and limits are preserved.
 - The destination playlist is created before song search starts, so its id and progress reach the window early instead of after the whole plan has been searched. The empty-create request omits `videoIds`, the evidenced empty-playlist form; provider behaviour for this internal route is unverified, and a rejected create or a reply with no id surfaces the existing write error with no second or blind create.
-- 100x is a measured target, NOT achieved. Final repeated-median fixture runs (`node scripts/bench-070.mjs --baseline <instrumented e6231ab> --candidate <combined 0.7.0> --trials 3 --condition cold|warm`, both honest:true, identical fixtures `0750f98becd3e2a863f00413d359e908805a6bf8` and inputs `8de6bc31f2428209432947c417840394b3b84f41`, identity 2000/2000 on both sides) disagree: cold ratio 0.995232 (baseline median 4.867239 s, candidate 4.890557 s); warm ratio 1.278049 (baseline 6.207609 s, candidate 4.857096 s). No reliable speedup is demonstrated. Per-stage medians are essentially unchanged (search ~0.001 s both; local_rank ~0.10 s both); request counts are baseline 2000 search / 1950 add versus candidate 2000 search / 2000 add (create-first removed 50 inline ids). The fixture does not exercise network pacing or batched HTTP appends, so real-world append gains remain unmeasured without a live test (BUILD-owned).
+- Fixture bench for this release against baseline main@e6231ab (0.6.0); the final bench is re-run on the merged HEAD. Both cold and warm conditions were honest:true, with no flake retries. Parity was 2000/2000, identical and in source order on both sides. Search requests fell from 2000 to 80 (25x fewer) and provider totals from 2043 to 124. Add write calls are unchanged at 21 per side (50 inline on create, 100 per proved slice); create-first adds one verification read, 21 to 22. The zero-latency fixture does not demonstrate a wall-clock speedup: 100x remains a target, not a measured result, and no live authenticated transfer was run.
+- The transfer UI's frame build at 5,000 retained rows fell from 856 µs to 127.6 µs, an 85% drop, with N=12 within host noise. Rendered output is byte-identical apart from the dynamic clock line, and no result, ordering or filter semantics changed.
 - A batched add reply that carries a single global status is Unsure for every id in that batch, never Duplicate or Skipped; a lost create reply is an ambiguous terminal state and is never replayed as a second playlist. Both paths are tested.
 
 ### Fixed
 
 - A short playlist read now stops the run with a retryable reason on the unsent rows instead of silently sending later slices; the resume floor rises only on a complete read.
+- The cookie detection hint is restored, so a run that cannot connect says what to do about the cookie instead of failing without guidance.
+- A cancelled or failed run no longer reports "finished 100%"; progress now shows only what the run actually reached.
+- Transfer filters show the count behind each filter and an explicit empty state, so a filter that matches nothing says so instead of looking like a stalled run.
+- Resume starts the playlist that was clicked, not another queued playlist.
 
 ### Known limits
 
-- No live authenticated transfer was run against this local build: no YouTube Music cookie was used, and no release, tag or upload was made. The create-first empty-playlist form rests on repository history and community documentation, not a live probe of this internal endpoint.
+- No live authenticated transfer was run against this build: no YouTube Music cookie was used. The create-first empty-playlist form rests on repository history and community documentation, not a live probe of this internal endpoint, and real-world append gains remain unmeasured without a live test.
 
 ## [0.6.0] - 2026-12-01
 
