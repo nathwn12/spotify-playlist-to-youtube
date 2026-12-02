@@ -611,6 +611,20 @@ pub fn live_phase(view: &RunView) -> String {
     }
 }
 
+pub fn retained_status_label(status: QueueStatus) -> &'static str {
+    match status {
+        QueueStatus::Done => "done",
+        QueueStatus::Attention => "needs attention",
+        QueueStatus::Failed => "failed",
+        QueueStatus::Cancelled => "cancelled",
+        QueueStatus::Interrupted => "interrupted",
+        QueueStatus::Queued => "queued",
+        QueueStatus::Reading => "reading",
+        QueueStatus::Searching => "searching",
+        QueueStatus::Adding => "adding",
+    }
+}
+
 pub fn filter_counts_of(rows: &[Row]) -> (usize, usize, usize) {
     let added = rows
         .iter()

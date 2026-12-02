@@ -157,3 +157,9 @@ pub struct Detection {
     pub found: Option<Detected>,
     pub searched: String,
 }
+
+pub fn detect_cookie() -> Detection {
+    let found = detected_cookie();
+    let searched = crate::ui::logic::scan_report(found.is_some());
+    Detection { found, searched }
+}

@@ -965,7 +965,7 @@ fn no_watch_folder_field_but_links_still_queue() {
     app.test_set_clipboard(Some(folder.to_owned()));
     draw_with_events(&mut app, &ctx, vec![ctrl_v()]);
     assert_eq!(app.test_queue_len(), 0, "a folder path is not a playlist");
-    assert_eq!(store.settings().watch_folder, None, "a folder was persisted");
+    assert_eq!(store.settings().watch_folder, None, "no folder was persisted");
     assert!(
         !app.test_rendered_text()
             .iter()
@@ -976,7 +976,7 @@ fn no_watch_folder_field_but_links_still_queue() {
     app.test_set_clipboard(Some(LINK_A.to_owned()));
     draw_with_events(&mut app, &ctx, vec![ctrl_v()]);
     assert_eq!(app.test_queue_len(), 1, "a link must still queue");
-    assert_eq!(store.settings().watch_folder, None, "a folder was persisted by a paste");
+    assert_eq!(store.settings().watch_folder, None, "no folder was persisted by a paste");
 }
 
 #[test]

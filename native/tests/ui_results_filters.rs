@@ -159,16 +159,37 @@ struct EngineState {
 struct FakeEngine {
     state: Mutex<EngineState>,
     rows_by_id: HashMap<String, Vec<Row>>,
+    starts: Mutex<Vec<(String, Option<String>, Privacy)>>,
+    retries: Mutex<Vec<u64>>,
 }
 
 impl FakeEngine {
+    fn starts(&self) -> Vec<(String, Option<String>, Privacy)> {
+        self.starts.lock().unwrap().clone()
+    }
+
+    fn retries(&self) -> Vec<u64> {
+        self.retries.lock().unwrap().clone()
+    }
+
+    fn clear_calls(&self) {
+        self.starts.lock().unwrap().clear();
+        self.retries.lock().unwrap().clear();
+    }
+
     fn finish(&self) {
         let mut state = self.state.lock().unwrap();
         state.view.live = false;
         state.view.phase = "adding".to_owned();
         state.view.done = state.view.total;
         state.view.summary = format!("added {} of {}", state.view.done, state.view.total);
+        let matched = state.view.counts.matched;
         state.view.counts = counts_of(&state.rows);
+        state.view.counts.matched = matched.max(state.view.counts.matched);
+    }
+
+    fn inflate_matched(&self, count: usize) {
+        self.state.lock().unwrap().view.counts.matched = count;
     }
 
     fn fail(&self, message: &str) {
@@ -180,7 +201,11 @@ impl FakeEngine {
 }
 
 impl TransferControl for FakeEngine {
-    fn start(&self, url: String, _title: Option<String>, _privacy: Privacy) -> Result<u64> {
+    fn start(&self, url: String, title: Option<String>, privacy: Privacy) -> Result<u64> {
+        self.starts
+            .lock()
+            .unwrap()
+            .push((url.clone(), title, privacy));
         let id = url.rsplit('/').next().unwrap_or_default().to_owned();
         let rows = self.rows_by_id.get(&id).cloned().unwrap_or_default();
         let mut state = self.state.lock().unwrap();
@@ -196,7 +221,9 @@ impl TransferControl for FakeEngine {
         Ok(7)
     }
     fn cancel(&self, _run_id: u64) {}
-    fn retry_now(&self, _run_id: u64) {}
+    fn retry_now(&self, run_id: u64) {
+        self.retries.lock().unwrap().push(run_id);
+    }
     fn snapshot(&self) -> RunView {
         self.state.lock().unwrap().view.clone()
     }
@@ -364,6 +391,8 @@ fn app_with_runs() -> (ui::App, Arc<FakeEngine>, egui::Context) {
     let engine = Arc::new(FakeEngine {
         state: Mutex::new(EngineState::default()),
         rows_by_id: rows,
+        starts: Mutex::new(Vec::new()),
+        retries: Mutex::new(Vec::new()),
     });
     let engine_trait: Arc<dyn TransferControl> = engine.clone();
     let mut app = ui::App::test_app_with_start(
@@ -500,7 +529,7 @@ fn each_chip_narrows_the_retained_manifest_to_its_exact_rows() {
 }
 
 
-fn app_for_one_run() -> (ui::App, Arc<FakeEngine>, egui::Context) {
+fn app_for_one_run_with_rows(rows: HashMap<String, Vec<Row>>) -> (ui::App, Arc<FakeEngine>, egui::Context) {
     let runtime = Arc::new(
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -509,7 +538,9 @@ fn app_for_one_run() -> (ui::App, Arc<FakeEngine>, egui::Context) {
     );
     let engine = Arc::new(FakeEngine {
         state: Mutex::new(EngineState::default()),
-        rows_by_id: fixture_rows(),
+        rows_by_id: rows,
+        starts: Mutex::new(Vec::new()),
+        retries: Mutex::new(Vec::new()),
     });
     let engine_trait: Arc<dyn TransferControl> = engine.clone();
     let mut app = ui::App::test_app_with_start(
@@ -530,6 +561,10 @@ fn app_for_one_run() -> (ui::App, Arc<FakeEngine>, egui::Context) {
     let ctx = egui::Context::default();
     frame(&mut app, &ctx, vec![]);
     (app, engine, ctx)
+}
+
+fn app_for_one_run() -> (ui::App, Arc<FakeEngine>, egui::Context) {
+    app_for_one_run_with_rows(fixture_rows())
 }
 
 fn accept_transfer(app: &mut ui::App, ctx: &egui::Context) {
@@ -648,4 +683,369 @@ fn connect_sheet_has_no_watch_folder_control() {
         }),
         "the watch folder control survived: {texts:?}"
     );
+}
+
+
+#[test]
+fn chip_feedback_names_the_filter_and_empty_state_points_back_to_all() {
+    let (mut app, _engine, ctx) = app_with_runs();
+    let attention = chip_center(&app, &ctx, 5);
+    click(&mut app, &ctx, attention);
+    let texts = frame(&mut app, &ctx, vec![]);
+    assert!(
+        texts.iter().any(|line| line == "showing 2 of 6 · Attention"),
+        "the active chip needs a count and a name: {texts:?}"
+    );
+    assert_eq!(
+        result_titles(&texts),
+        vec!["Row NotSent".to_owned(), "Row Refused".to_owned()],
+        "filter feedback must not change the row set: {texts:?}"
+    );
+
+    let all = chip_center(&app, &ctx, 0);
+    click(&mut app, &ctx, all);
+    let second = card_center(&app, 1);
+    click(&mut app, &ctx, second);
+    let matched = chip_center(&app, &ctx, 2);
+    click(&mut app, &ctx, matched);
+    let texts = frame(&mut app, &ctx, vec![]);
+    assert!(
+        texts
+            .iter()
+            .any(|line| line == "No rows match Matched — choose All or Alt+1"),
+        "the empty state must name the filter and the way back: {texts:?}"
+    );
+}
+
+#[test]
+fn retained_partial_failed_and_cancelled_runs_never_claim_finished_or_full() {
+    let (mut app, engine, ctx) = app_for_one_run();
+    accept_transfer(&mut app, &ctx);
+    engine.finish();
+    sleep(Duration::from_millis(320));
+    frame(&mut app, &ctx, vec![]);
+    let texts = frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.test_queue_status(0), ui::logic::QueueStatus::Attention);
+    assert!(
+        !texts.iter().any(|line| line.contains("finished") || line.contains("100%")),
+        "a partial run claimed completion: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|line| line.contains("needs attention")),
+        "the partial run needs an honest status label: {texts:?}"
+    );
+
+    let (mut app, engine, ctx) = app_for_one_run();
+    accept_transfer(&mut app, &ctx);
+    engine.fail("upstream refused the write");
+    sleep(Duration::from_millis(320));
+    frame(&mut app, &ctx, vec![]);
+    let texts = frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.test_queue_status(0), ui::logic::QueueStatus::Failed);
+    assert!(
+        !texts.iter().any(|line| line.contains("finished") || line.contains("100%")),
+        "a failed run claimed completion: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|line| line.contains("failed")),
+        "the failed run needs an honest status label: {texts:?}"
+    );
+
+    let (mut app, _engine, ctx) = app_for_one_run();
+    accept_transfer(&mut app, &ctx);
+    let cancel = *app.regions.get("cancel").expect("no Cancel button");
+    click(&mut app, &ctx, cancel.center());
+    let texts = frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.test_queue_status(0), ui::logic::QueueStatus::Cancelled);
+    assert!(
+        !texts.iter().any(|line| line.contains("finished") || line.contains("100%")),
+        "a cancelled run claimed completion: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|line| line.contains("cancelled")),
+        "the cancelled run needs an honest status label: {texts:?}"
+    );
+}
+
+#[test]
+fn done_status_has_a_direct_retained_elapsed_assertion() {
+    let rows = vec![
+        result_row(0, "Done A", Outcome::Added),
+        result_row(1, "Done B", Outcome::Added),
+    ];
+    let mut by_id = HashMap::new();
+    by_id.insert("0".to_owned(), rows);
+    let (mut app, engine, ctx) = app_for_one_run_with_rows(by_id);
+    accept_transfer(&mut app, &ctx);
+    engine.finish();
+    sleep(Duration::from_millis(320));
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.test_queue_status(0), ui::logic::QueueStatus::Done);
+    assert!(
+        app.test_result_elapsed(0).is_some(),
+        "a Done run must carry its own frozen elapsed"
+    );
+    let texts = frame(&mut app, &ctx, vec![]);
+    assert!(texts.iter().any(|line| line.starts_with("Elapsed ")));
+    assert!(texts.iter().any(|line| line.contains("done")));
+}
+
+struct RealYt {
+    entries: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl YtApi for RealYt {
+    async fn search(&self, query: &str) -> Result<Vec<Candidate>> {
+        Ok(vec![Candidate {
+            video_id: query.to_owned(),
+            title: query.to_owned(),
+            ..Candidate::default()
+        }])
+    }
+    async fn search_batch(
+        &self,
+        queries: Vec<String>,
+        _workers: usize,
+    ) -> Vec<Result<Vec<Candidate>>> {
+        queries
+            .into_iter()
+            .map(|query| {
+                if query.contains("Skipped") {
+                    Ok(Vec::new())
+                } else {
+                    let title = ["Real Add One", "Real Add Two"]
+                        .into_iter()
+                        .find(|name| query.contains(name))
+                        .unwrap_or("Real Add One");
+                    Ok(vec![Candidate {
+                        video_id: format!("video-{title}"),
+                        title: title.to_owned(),
+                        artist: "Real Artist".to_owned(),
+                        duration_s: Some(180),
+                        ..Candidate::default()
+                    }])
+                }
+            })
+            .collect()
+    }
+    async fn create_playlist(
+        &self,
+        _title: &str,
+        _privacy: Privacy,
+        ids: &[String],
+    ) -> Result<CreateReply> {
+        *self.entries.lock().unwrap() = ids.to_vec();
+        Ok(CreateReply {
+            playlist_id: "dest".to_owned(),
+            url: "https://music.youtube.com/playlist?list=dest".to_owned(),
+            title: "Real".to_owned(),
+        })
+    }
+    async fn add_one(&self, _playlist_id: &str, video_id: &str) -> Result<AddReply> {
+        self.entries.lock().unwrap().push(video_id.to_owned());
+        Ok(AddReply::Added)
+    }
+    async fn add_batch(&self, playlist_id: &str, ids: &[String]) -> Result<Vec<AddReply>> {
+        let mut out = Vec::new();
+        for id in ids {
+            out.push(self.add_one(playlist_id, id).await?);
+        }
+        Ok(out)
+    }
+    async fn read_playlist(&self, _playlist_id: &str) -> Result<PlaylistRead> {
+        Ok(PlaylistRead {
+            playlist_id: "dest".to_owned(),
+            title: "Real".to_owned(),
+            entries: self.entries.lock().unwrap().clone(),
+            complete: true,
+        })
+    }
+    async fn set_cover(&self, _playlist_id: &str, _cover: &str) -> Result<()> {
+        Ok(())
+    }
+    async fn check_cookie(&self, _cookie: &str) -> Result<()> {
+        Ok(())
+    }
+}
+
+struct RealSpotify;
+
+#[async_trait]
+impl SpotifyApi for RealSpotify {
+    async fn fetch_playlist(&self, _url: &str) -> Result<Playlist> {
+        let titles = ["Real Add One", "Real Add Two", "Real Skipped One", "Real Skipped Two"];
+        let tracks = titles
+            .iter()
+            .enumerate()
+            .map(|(index, title)| Track {
+                title: (*title).to_owned(),
+                artist: "Real Artist".to_owned(),
+                duration_ms: 180_000,
+                ..Track::default()
+            })
+            .collect();
+        Ok(Playlist {
+            id: "0".to_owned(),
+            name: "Real list".to_owned(),
+            total: titles.len(),
+            tracks,
+            ..Playlist::default()
+        })
+    }
+}
+
+#[test]
+fn real_engine_rows_flow_through_app_chips_on_one_selected_source() {
+    let runtime = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let engine = sp2yt::engine::Engine::new(
+        Arc::new(FakeStore),
+        Arc::new(RealYt {
+            entries: Mutex::new(Vec::new()),
+        }),
+        Arc::new(RealSpotify),
+    );
+    engine.set_pace(Duration::ZERO, Duration::ZERO, Duration::ZERO);
+    engine.set_runtime(runtime.handle().clone());
+    let engine_trait: Arc<dyn TransferControl> = engine.clone();
+    let mut app = ui::App::test_app_with_start(
+        Arc::new(FakeStore),
+        Arc::new(FakeYt),
+        Arc::new(RealSpotify),
+        engine_trait,
+        runtime,
+        ui::logic::blank_persisted(),
+        Settings::default(),
+    );
+    app.test_seed_queue(1);
+    app.test_set_saved_cookie_file(
+        "# Netscape HTTP Cookie File\n.music.youtube.com\tTRUE\t/\tTRUE\t2147483647\tSAPISID\tvalue\n",
+        "clipboard",
+        PathBuf::from("cookies.txt"),
+    );
+    let ctx = egui::Context::default();
+    frame(&mut app, &ctx, vec![]);
+    accept_transfer(&mut app, &ctx);
+    for _ in 0..300 {
+        if app.test_active_index().is_none() && !app.test_queue_running() {
+            break;
+        }
+        sleep(Duration::from_millis(20));
+        frame(&mut app, &ctx, vec![]);
+    }
+    assert!(!engine.snapshot().live, "the real engine never finished");
+    assert_eq!(app.test_active_index(), None);
+    let frozen: Vec<String> = (0..engine.row_count())
+        .filter_map(|index| engine.rows_page(index, 1).into_iter().next())
+        .map(|row| row.track.title.clone())
+        .collect();
+    assert_eq!(frozen.len(), 4, "real engine rows were not frozen: {frozen:?}");
+
+    let cases: [(usize, &[&str]); 6] = [
+        (0, &["Real Add One", "Real Add Two", "Real Skipped One", "Real Skipped Two"]),
+        (1, &["Real Add One", "Real Add Two"]),
+        (2, &[]),
+        (3, &["Real Skipped One", "Real Skipped Two"]),
+        (4, &[]),
+        (5, &[]),
+    ];
+    for (chip, expected) in cases {
+        let at = chip_center(&app, &ctx, chip);
+        click(&mut app, &ctx, at);
+        let texts = frame(&mut app, &ctx, vec![]);
+        let known = [
+            "Real Add One",
+            "Real Add Two",
+            "Real Skipped One",
+            "Real Skipped Two",
+        ];
+        let mut got: Vec<String> = texts
+            .iter()
+            .filter(|line| known.contains(&line.as_str()))
+            .cloned()
+            .collect();
+        got.sort();
+        got.dedup();
+        let mut want: Vec<String> = expected.iter().map(|title| (*title).to_owned()).collect();
+        want.sort();
+        assert_eq!(got, want, "real-engine chip {chip} showed the wrong rows: {texts:?}");
+    }
+}
+
+
+#[test]
+fn chip_counts_come_from_rows_not_engine_count_metrics() {
+    let rows = vec![
+        result_row(0, "Count A", Outcome::Added),
+        result_row(1, "Count B", Outcome::Added),
+    ];
+    let mut by_id = HashMap::new();
+    by_id.insert("0".to_owned(), rows);
+    let (mut app, engine, ctx) = app_for_one_run_with_rows(by_id);
+    accept_transfer(&mut app, &ctx);
+    engine.inflate_matched(3);
+    engine.finish();
+    sleep(Duration::from_millis(320));
+    frame(&mut app, &ctx, vec![]);
+    let matched = chip_center(&app, &ctx, 2);
+    click(&mut app, &ctx, matched);
+    let texts = frame(&mut app, &ctx, vec![]);
+    assert!(
+        texts.iter().any(|line| line == "showing 0 of 2 · Matched"),
+        "chip count must follow the rows it displays: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|line| line.contains("No rows match Matched")),
+        "the empty state must be visible: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|line| line.contains("Matched 3")),
+        "an engine metric was shown as a chip count: {texts:?}"
+    );
+}
+
+
+#[test]
+fn resume_starts_the_clicked_card_not_the_last_run() {
+    let (mut app, engine, _ctx) = app_with_runs();
+    engine.clear_calls();
+    app.test_mark_resumable(0);
+    app.test_resume(0);
+    let starts = engine.starts();
+    assert_eq!(
+        starts,
+        vec![(
+            "https://open.spotify.com/playlist/0".to_owned(),
+            Some("Playlist 0".to_owned()),
+            Privacy::Private
+        )],
+        "Resume started a different playlist: {starts:?}"
+    );
+    assert!(engine.retries().is_empty(), "Resume changed retry_now semantics");
+    assert!(
+        app.test_queue_running() && app.test_active_index() == Some(0),
+        "the resumed card must be the one active run"
+    );
+    assert_eq!(engine.starts().len(), 1, "resume started more than one run");
+}
+
+#[test]
+fn resume_during_a_live_run_is_refused_with_the_existing_notice() {
+    let (mut app, engine, ctx) = app_for_one_run();
+    accept_transfer(&mut app, &ctx);
+    engine.clear_calls();
+    app.test_mark_resumable(0);
+    app.test_resume(0);
+    assert_eq!(
+        app.test_notice().as_deref(),
+        Some("Cancel the current transfer first"),
+        "the live-run refusal text changed"
+    );
+    assert!(engine.starts().is_empty(), "a second run was started while live");
 }

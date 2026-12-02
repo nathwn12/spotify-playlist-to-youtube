@@ -229,6 +229,16 @@ fn runtime() -> Arc<tokio::runtime::Runtime> {
     )
 }
 
+fn detection_runtime() -> Arc<tokio::runtime::Runtime> {
+    Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap(),
+    )
+}
+
 fn draw(app: &mut ui::App, ctx: &egui::Context, width: f32, height: f32) {
     let input = egui::RawInput {
         screen_rect: Some(Rect::from_min_size(
@@ -1045,5 +1055,28 @@ fn fatal_error_does_not_claim_a_plain_finish_from_a_stale_record() {
             .any(|(text, _, _)| text.contains("47 of 47 added")),
         "fatal rerun claimed a plain finish from a stale record: {:?}",
         texts.iter().map(|t| &t.0).collect::<Vec<_>>()
+    );
+}
+
+
+#[test]
+fn production_detection_trigger_reaches_the_report() {
+    let store: SharedStore = Arc::new(FakeStore::default());
+    let yt: SharedYt = Arc::new(FakeYt);
+    let spotify: SharedSpotify = Arc::new(FakeSpotify);
+    let engine: Arc<dyn sp2yt::model::TransferControl> = Arc::new(FakeEngine::new(0));
+    let mut app = ui::App::test_app(store, yt, spotify, engine, detection_runtime());
+    app.test_set_sheet(true);
+    let ctx = egui::Context::default();
+    draw(&mut app, &ctx, 1024.0, 720.0);
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    draw(&mut app, &ctx, 1024.0, 720.0);
+    draw(&mut app, &ctx, 1024.0, 720.0);
+    let lines = app.test_rendered_text();
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("looked in Desktop, Downloads")),
+        "production detection never produced a reachable report: {lines:?}"
     );
 }
