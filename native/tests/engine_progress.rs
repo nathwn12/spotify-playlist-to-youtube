@@ -200,6 +200,14 @@ impl YtApi for FakeYt {
         Ok(reply)
     }
 
+    async fn add_batch(&self, playlist_id: &str, ids: &[String]) -> Result<Vec<AddReply>> {
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            out.push(self.add_one(playlist_id, id).await?);
+        }
+        Ok(out)
+    }
+
     async fn read_playlist(&self, playlist_id: &str) -> Result<PlaylistRead> {
         let (complete, entries, gate, pause) = {
             let mut st = self.state.lock().unwrap();
@@ -382,8 +390,8 @@ async fn incomplete_read_does_not_stop_the_run() {
 
     assert_eq!(
         yt.add_count(),
-        n - 50,
-        "every slice is sent even when every read-back is short"
+        n,
+        "every batch is sent even when every read-back is short"
     );
     let snap = engine.snapshot();
     assert_eq!(snap.done, n, "progress reaches the whole playlist");
@@ -411,15 +419,15 @@ async fn duplicate_skips_one_copy_and_continues() {
 
     assert_eq!(
         yt.add_count(),
-        n - 50,
-        "the duplicate copy does not end the slice"
+        n,
+        "the duplicate copy does not end the batch"
     );
     let snap = engine.snapshot();
     assert_eq!(snap.counts.duplicate, 1);
     assert_eq!(snap.counts.added, n - 1);
     assert_eq!(snap.counts.not_sent, 0, "later copies were still sent");
     assert!(snap.error.is_none(), "a duplicate is not an error");
-    let rows = engine.rows_page(50, 2);
+    let rows = engine.rows_page(0, 2);
     assert_eq!(rows[0].outcome, Outcome::Duplicate);
     assert_eq!(
         rows[1].outcome,
@@ -437,12 +445,12 @@ async fn progress_counts_advance_after_every_slice() {
     wait_for(|| yt.read_count() >= 2).await;
 
     let mid = engine.snapshot();
-    assert_eq!(yt.add_count(), 100, "the first slice finished");
+    assert_eq!(yt.add_count(), 125, "the first batches finished");
     assert_eq!(mid.phase, "checking what YouTube saved");
-    assert_eq!(mid.counts.added, 150, "counts move before the run ends");
-    assert_eq!(mid.done, 150, "done moves before the run ends");
+    assert_eq!(mid.counts.added, 125, "counts move before the run ends");
+    assert_eq!(mid.done, 125, "done moves before the run ends");
     assert!(
-        mid.summary.contains("added 150 of 379"),
+        mid.summary.contains("added 125 of 379"),
         "the live summary names real progress"
     );
     assert!(
@@ -471,15 +479,15 @@ async fn resume_continues_after_the_last_proven_entry() {
         );
     }
     wait_idle(&engine).await;
-    assert_eq!(yt.add_count(), 300, "cancel stops further sends");
+    assert_eq!(yt.add_count(), 325, "cancel stops further sends");
     let first = store.created_load("sp").unwrap();
     assert_eq!(first.plan.len(), n, "the plan survives a cancel");
-    assert_eq!(first.floor, 250, "the floor keeps the last proven read");
+    assert_eq!(first.floor, 325, "the floor keeps the last proven read");
     assert!(!first.complete, "a cancelled run is not marked complete");
 
     start(&engine);
     wait_idle(&engine).await;
-    assert_eq!(yt.add_count(), n - 50, "the retry sends only the rest");
+    assert_eq!(yt.add_count(), n, "the retry sends only the rest");
     let last = store.created_load("sp").unwrap();
     assert_eq!(last.floor, n, "the floor advances to what was read");
     assert_eq!(
@@ -502,7 +510,7 @@ async fn five_hundred_plan_survives_a_short_read_and_a_duplicate() {
     start(&engine);
     wait_idle(&engine).await;
 
-    assert_eq!(yt.add_count(), n - 50, "every slice was sent");
+    assert_eq!(yt.add_count(), n, "every batch was sent");
     let snap = engine.snapshot();
     assert_eq!(snap.done, n, "the whole plan reached a final outcome");
     assert_eq!(snap.counts.added, n - 1, "one duplicate was skipped");
@@ -564,7 +572,7 @@ async fn five_thousand_plan_completes_with_short_reads_and_a_throttle() {
         elapsed
     );
 
-    assert_eq!(yt.add_count(), n - 50, "every slice was sent");
+    assert_eq!(yt.add_count(), n, "every batch was sent");
     let snap = engine.snapshot();
     assert_eq!(snap.done, n, "all 5000 rows reached a final outcome");
     assert_eq!(
@@ -584,7 +592,7 @@ async fn five_thousand_plan_completes_with_short_reads_and_a_throttle() {
     assert!(snap.error.is_none(), "throttling is not a terminal error");
     assert_eq!(snap.phase, "done");
     let report = engine.pace_report();
-    assert!(report.adds >= 4950, "every add was paced");
+    assert!(report.adds >= 50, "every append batch was paced");
     assert!(report.searches >= 50, "search requests were paced");
     assert!(report.backoffs >= 1, "the throttle caused a backoff");
     assert_eq!(
@@ -611,14 +619,14 @@ async fn five_thousand_plan_completes_with_short_reads_and_a_throttle() {
     );
     assert_eq!(rec.plan.len(), n, "the whole plan stays resumable");
     assert!(
-        store.created_load("sp#shard2").is_none(),
+        store.created_load("sp#shard1").is_none(),
         "5000 fits one playlist"
     );
     start(&engine);
     wait_idle(&engine).await;
     assert_eq!(
         yt.add_count(),
-        n - 50,
+        n,
         "a retry after a throttle sends nothing twice"
     );
     assert_eq!(
@@ -637,15 +645,15 @@ async fn five_thousand_one_plan_shards_into_two_verified_playlists() {
 
     assert_eq!(
         yt.add_count(),
-        n - 51,
+        n - 1,
         "every add was sent across both shards"
     );
     let snap = engine.snapshot();
     assert_eq!(snap.done, n, "every row reached a final outcome");
     assert_eq!(snap.counts.added, n);
     assert_eq!(snap.counts.not_sent, 0);
-    let first = store.created_load("sp#shard1").unwrap();
-    let second = store.created_load("sp#shard2").unwrap();
+    let first = store.created_load("sp").unwrap();
+    let second = store.created_load("sp#shard1").unwrap();
     assert_eq!(
         first.plan.len(),
         5000,
@@ -670,11 +678,11 @@ async fn five_thousand_one_plan_shards_into_two_verified_playlists() {
     wait_idle(&engine).await;
     assert_eq!(
         yt.add_count(),
-        n - 51,
+        n - 1,
         "a retry resumes both shards without resending"
     );
+    assert!(store.created_load("sp").unwrap().complete);
     assert!(store.created_load("sp#shard1").unwrap().complete);
-    assert!(store.created_load("sp#shard2").unwrap().complete);
 }
 
 #[test]
@@ -737,8 +745,8 @@ async fn search_requests_are_paced_one_by_one() {
 
     let report = engine.pace_report();
     assert!(
-        report.searches >= n as u64,
-        "one paced sleep per search request, got {} for {} tracks",
+        report.searches >= (n / 25) as u64 && report.searches <= n as u64,
+        "one paced sleep per batched search request, got {} for {} tracks",
         report.searches,
         n
     );
@@ -807,7 +815,7 @@ async fn shard_two_phase_names_global_row_numbers() {
 
     let mid = engine.snapshot();
     assert!(
-        mid.phase.contains("adding 5051–5150 of 6000"),
+        mid.phase.contains("adding 4926–5000 of 6000"),
         "phase was {}",
         mid.phase
     );
