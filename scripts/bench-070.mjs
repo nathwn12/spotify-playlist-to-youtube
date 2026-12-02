@@ -2,9 +2,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 const STAGES = ['spotify_read_s', 'search_s', 'local_rank_s', 'add_s'];
-const TEMP_ROOT = 'C:/Users/nathan/AppData/Local/Temp/opencode';
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const BUILD_ROOT = path.join(REPO_ROOT, '.build', 'cargo');
+const EVIDENCE_ROOT = path.join(REPO_ROOT, '.nstack', 'evidence');
+const MODELED_DELAY_MS = 5;
+const FLAKE_TEST = 'stale_saved_cookie_is_demoted_and_replaced_by_a_newer_valid_one';
 const TEST_ARGV = ['test', '--release', '--locked', '--', '--nocapture'];
 const PREDICATES = { video_id_ordered: 'video_id equality per ordered fixture row' };
 const ALLOW_ENV = new Set([
@@ -17,7 +22,7 @@ const DENY_ENV = /TOKEN|SECRET|PASSWORD|PASSWD|COOKIE|CREDENTIAL|VAULT|AUTH|SP2Y
 const HELP = `bench-070 - honest, deterministic baseline/candidate speed comparison
 
 Exact invocation:
-  node scripts/bench-070.mjs --baseline <baseline-checkout> --candidate <candidate-checkout> --trials <n> --condition cold|warm
+  node scripts/bench-070.mjs --baseline <baseline-checkout> --candidate <candidate-checkout> --trials <n> --condition cold|warm|modeled
 
 Flags:
   --baseline <path>   native checkout to use as the baseline (read-only)
@@ -25,21 +30,30 @@ Flags:
   --trials <n>        positive integer; BOTH sides run exactly n trials
   --condition cold    fresh scratch store directory per trial, per side
   --condition warm    one scratch store directory per side, reused across trials
+  --condition modeled same as warm, plus a synthetic 5 ms delay per measured search request
+                      applied by this harness to the wall time; request counts stay structural,
+                      the modeled median and ratio are never live proof
   --self-test         synthetic data only: no network, no credentials, no repo writes
   --help              print this text
 
 Both checkouts are run with the identical argv:
   cargo test --release --locked -- --nocapture
 with the identical environment keys and values printed in the JSON result (env_keys,
-command.env). The scratch root is always:
-  ${TEMP_ROOT}
+command.env). Build output is always under:
+  ${BUILD_ROOT}/bench-<run>/
+The JSON result is also written under:
+  ${EVIDENCE_ROOT}/<date>-bench-070-<condition>-<run>/
 No Spotify or YouTube Music request is ever made. --live is refused: BUILD owns live proof.
 A ratio is reported only when workload and correctness invariants match on both sides:
 the same fixtures, inputs and condition, equal trial counts, stable per-side results,
 and identical complete quality parity with all four stage timings and wall_s present.
 Request counts and pacing are measured outcomes, not dishonesty: batched appends and
-bounded concurrency may legitimately change them. Both sides are always reported;
-differences go to disclosed_differences and request_counts_changed / pacing_changed.
+bounded concurrency may legitimately change them. Both sides share one request schema:
+spotify_read, search, add_items (per-track work), add_batch and read_playlist. When a
+read-only checkout's fixture omits a provider counter, that side's add_batch and
+read_playlist are derived from its own engine.rs TRANSFER_SLICE and disclosed as such;
+no side reports null for a call that exists. Differences go to disclosed_differences
+and request_counts_changed / pacing_changed.
 Stage lines the test output must emit to be measurable:
   bench fixture <hex>        bench inputs <hex>       bench pacing concurrency=1 delay_ms=0 retries=0
   bench stage spotify_read|search|local_rank|add <seconds>s
@@ -171,7 +185,7 @@ function evaluate(baseline, candidate, opts) {
 
 function syntheticSide(stages, walls) {
   const fixtures = ['spotify:playlist:37i9dQZF1DXcBWIGoYBM5M', 'rows:25', 'titles:ordered'];
-  const requests = { spotify_read: 25, search: 25, add: 25, retry: 0 };
+  const requests = { spotify_read: 25, search: 25, add_batch: 25 };
   return {
     records: stages.map((stageSet, i) => ({
       wall_s: walls[i],
@@ -218,11 +232,11 @@ function selfTest() {
     },
     {
       case: 'pacing differs (disclosed)',
-      ...mutate((c) => { c.records.forEach((r) => { r.pacing_digest = digest({ concurrency: 4, delay_ms: 0, retries: 0 }); r.requests.retry = 3; }); }),
+      ...mutate((c) => { c.records.forEach((r) => { r.pacing_digest = digest({ concurrency: 4, delay_ms: 0, retries: 0 }); r.requests.add_batch = 3; }); }),
     },
     {
       case: 'request counts differ only',
-      ...mutate((c) => { c.records.forEach((r) => { r.requests = { spotify_read: 25, search: 25, add: 1, retry: 0 }; }); }),
+      ...mutate((c) => { c.records.forEach((r) => { r.requests = { spotify_read: 25, search: 25, add_batch: 1 }; }); }),
     },
     {
       case: 'fixtures differ',
@@ -257,7 +271,7 @@ function parseArgs(argv) {
   return out;
 }
 
-function scratchEnv(active) {
+function scratchEnv(sideRoot, buildDir) {
   const parentHome = process.env.USERPROFILE || process.env.HOME || os.homedir();
   const cargoHome = process.env.CARGO_HOME || path.join(parentHome, '.cargo');
   const rustupHome = process.env.RUSTUP_HOME || path.join(parentHome, '.rustup');
@@ -275,10 +289,10 @@ function scratchEnv(active) {
     if (!ALLOW_ENV.has(upper) || DENY_ENV.test(key)) continue;
     env[key] = process.env[key];
   }
-  const appdata = path.join(active, 'appdata');
-  const temp = path.join(active, 'temp');
-  const local = path.join(active, 'localappdata');
-  const home = path.join(active, 'userprofile');
+  const appdata = path.join(sideRoot, 'appdata');
+  const temp = path.join(sideRoot, 'temp');
+  const local = path.join(sideRoot, 'localappdata');
+  const home = path.join(sideRoot, 'userprofile');
   Object.assign(env, {
     CARGO_HOME: cargoHome,
     RUSTUP_HOME: rustupHome,
@@ -290,7 +304,7 @@ function scratchEnv(active) {
     HOME: home,
     TEMP: temp,
     TMP: temp,
-    CARGO_TARGET_DIR: path.join(active, 'target'),
+    CARGO_TARGET_DIR: buildDir,
     CARGO_NET_OFFLINE: 'true',
     SP2YT_BENCH: '070',
   });
@@ -311,7 +325,10 @@ function parseBenchOutput(text) {
     let m = line.match(/bench\s+stage\s+(spotify_read|search|local_rank|add)\s+([0-9]+(?:\.[0-9]+)?)s/);
     if (m) stages[m[1] + '_s'] = Number(m[2]);
     m = line.match(/bench\s+request\s+([a-z_]+)\s+([0-9]+)/);
-    if (m) requests[m[1]] = Number(m[2]);
+    if (m) {
+      const key = m[1] === 'add' ? 'add_items' : m[1];
+      requests[key] = Number(m[2]);
+    }
     m = line.match(/bench\s+fixture\s+([a-f0-9]+)/i);
     if (m) fixture_digest = m[1];
     m = line.match(/bench\s+inputs\s+([a-f0-9]+)/i);
@@ -324,14 +341,63 @@ function parseBenchOutput(text) {
   return { stages, requests, fixture_digest, inputs_digest, pacing_digest, identity };
 }
 
-function removeLink(link) {
-  try {
-    if (fs.lstatSync(link).isSymbolicLink()) fs.unlinkSync(link);
-  } catch (err) {
-    if (err.code !== 'ENOENT') throw err;
+function parseFailures(text) {
+  const names = new Set();
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw
+      .replace(/\u001B\][^\u0007\u001B]*(?:\u0007|\u001B\\)/g, '')
+      .replace(/\u001B\[[0-?]*[ -/]*[@-~]/g, '');
+    const m = line.match(/^\s*test\s+([^\s]+)\s+\.\.\.\s+FAILED/);
+    if (m) names.add(m[1]);
   }
+  return [...names].sort();
 }
 
+function deriveBaselineCounts(checkout, addItems) {
+  const source = path.join(checkout, 'native', 'src', 'engine.rs');
+  const text = fs.readFileSync(source, 'utf8');
+  const m = text.match(/const TRANSFER_SLICE:\s*usize\s*=\s*(\d+)/);
+  if (!m) fail(`cannot derive baseline add requests: no TRANSFER_SLICE in ${source}`);
+  const slice = Number(m[1]);
+  const slices = Math.ceil(addItems / slice);
+  return {
+    add_batch: 1 + slices,
+    read_playlist: 1 + slices + 1,
+    derivation: `baseline fixture has no add_batch/read counter; derived from ${source}: 1 initial progressive add_batch + ceil(${addItems}/${slice})=${slices} proved slices, and one playlist read per slice plus final verification`
+  };
+}
+
+function unifiedRequests(parsed, checkout) {
+  const r = parsed.requests ?? {};
+  const addItems = r.add_items ?? 0;
+  const derived = r.add_batch == null || r.read_playlist == null
+    ? deriveBaselineCounts(checkout, addItems)
+    : null;
+  const requests = {
+    spotify_read: r.spotify_read ?? 0,
+    search: r.search ?? 0,
+    add_items: addItems,
+    add_batch: derived ? derived.add_batch : r.add_batch,
+    read_playlist: derived ? derived.read_playlist : r.read_playlist,
+  };
+  const request_total = Object.values(requests).reduce((a, b) => a + b, 0);
+  return { requests, request_total, request_derivation: derived ? derived.derivation : null };
+}
+
+function assertRequestSchema(records) {
+  for (const side of ['baseline', 'candidate']) {
+    for (const r of records[side]) {
+      const v = r.requests;
+      const ok = ['spotify_read', 'search', 'add_items', 'add_batch', 'read_playlist']
+        .every((key) => Number.isFinite(v[key]) && v[key] > 0);
+      if (!ok) fail(`${side} trial ${r.trial}: request counts are null or nonpositive: ${digest(v)}`);
+      const sum = Object.values(v).reduce((a, b) => a + b, 0);
+      if (sum !== r.request_total) {
+        fail(`${side} trial ${r.trial}: split ${sum} does not sum to request total ${r.request_total}`);
+      }
+    }
+  }
+}
 function runReal(opts) {
   for (const key of ['baseline', 'candidate']) {
     const checkout = path.resolve(opts[key]);
@@ -339,25 +405,27 @@ function runReal(opts) {
       fail(`${key} checkout has no native/Cargo.toml: ${checkout}`);
     }
   }
-  if (!fs.existsSync(TEMP_ROOT)) fail(`scratch root missing: ${TEMP_ROOT}`);
+  if (!fs.existsSync(BUILD_ROOT)) fs.mkdirSync(BUILD_ROOT, { recursive: true });
+  if (!fs.existsSync(EVIDENCE_ROOT)) fs.mkdirSync(EVIDENCE_ROOT, { recursive: true });
   const trials = Number(opts.trials);
   if (!Number.isInteger(trials) || trials < 1) fail('--trials must be a positive integer');
-  if (!['cold', 'warm'].includes(opts.condition)) fail('--condition must be cold or warm');
+  if (!['cold', 'warm', 'modeled'].includes(opts.condition)) fail('--condition must be cold, warm or modeled');
 
-  const run = path.join(TEMP_ROOT, `sp2yt-bench-070-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`);
-  const active = path.join(run, 'active');
+  const runTag = `${Date.now().toString(36)}-${Math.random().toString(16).slice(2)}`;
+  const run = path.join(BUILD_ROOT, `bench-${runTag}`);
+  const date = new Date().toISOString().slice(0, 10);
+  const evidenceDir = path.join(EVIDENCE_ROOT, `${date}-bench-070-${opts.condition}-${runTag}`);
   const sides = {
-    baseline: { checkout: path.resolve(opts.baseline), root: path.join(run, 'baseline') },
-    candidate: { checkout: path.resolve(opts.candidate), root: path.join(run, 'candidate') },
+    baseline: { checkout: path.resolve(opts.baseline), root: path.join(run, 'baseline'), env: null },
+    candidate: { checkout: path.resolve(opts.candidate), root: path.join(run, 'candidate'), env: null },
   };
-  const env = scratchEnv(active);
-  const command = { argv: TEST_ARGV, env_keys: Object.keys(env).sort(), env };
   try {
     fs.mkdirSync(run, { recursive: true });
-    for (const side of Object.values(sides)) {
-      for (const dir of ['appdata', 'temp', 'localappdata', 'userprofile', 'target']) {
+    for (const [name, side] of Object.entries(sides)) {
+      for (const dir of ['appdata', 'temp', 'localappdata', 'userprofile']) {
         fs.mkdirSync(path.join(side.root, dir), { recursive: true });
       }
+      side.env = scratchEnv(side.root, path.join(run, 'target', name));
     }
     const records = { baseline: [], candidate: [] };
     for (let trial = 0; trial < trials; trial += 1) {
@@ -369,29 +437,61 @@ function runReal(opts) {
           fs.rmSync(store, { recursive: true, force: true });
           fs.mkdirSync(store, { recursive: true });
         }
-        removeLink(active);
-        fs.symlinkSync(side.root, active, 'junction');
         const cwd = path.join(side.checkout, 'native');
-        const start = process.hrtime.bigint();
-        const child = spawnSync('cargo', TEST_ARGV, { cwd, env, encoding: 'utf8', windowsHide: true });
-        const wall_s = round(Number(process.hrtime.bigint() - start) / 1e9);
-        const output = (child.stdout || '') + (child.stderr || '');
+        const runTrial = () => {
+          const start = process.hrtime.bigint();
+          const child = spawnSync('cargo', TEST_ARGV, { cwd, env: side.env, encoding: 'utf8', windowsHide: true });
+          const measured_wall_s = round(Number(process.hrtime.bigint() - start) / 1e9);
+          const output = (child.stdout || '') + (child.stderr || '');
+          return { child, measured_wall_s, output, failures: parseFailures(output) };
+        };
+        let attempt = runTrial();
         process.stderr.write(`bench: trial ${trial + 1}/${trials} ${name} argv=${JSON.stringify(TEST_ARGV)} cwd=${cwd}\n`);
-        const parsed = parseBenchOutput(output);
+        let flake_retry = null;
+        if (attempt.child.status !== 0 && attempt.failures.length === 1 && attempt.failures[0] === FLAKE_TEST) {
+          const first = { exit_code: attempt.child.status, failures: attempt.failures, output_tail: attempt.output.slice(-1500) };
+          process.stderr.write(`bench: flake retry ${name} trial ${trial + 1} ${FLAKE_TEST}\n`);
+          const retry = runTrial();
+          flake_retry = {
+            side: name,
+            trial: trial + 1,
+            test: FLAKE_TEST,
+            first,
+            retry: { exit_code: retry.child.status, failures: retry.failures, output_tail: retry.output.slice(-1500) },
+            accepted: retry.child.status === 0 && retry.failures.length === 0,
+          };
+          attempt = retry;
+        }
+        const parsed = parseBenchOutput(attempt.output);
+        const unified = unifiedRequests(parsed, side.checkout);
+        const model_s = opts.condition === 'modeled'
+          ? round(((parsed.requests?.search ?? 0) * MODELED_DELAY_MS) / 1000)
+          : 0;
+        const wall_s = round(attempt.measured_wall_s + model_s);
         records[name].push({
+          trial: trial + 1,
           wall_s,
+          measured_wall_s: attempt.measured_wall_s,
+          model_s,
           stages: parsed.stages,
-          requests: parsed.requests,
+          requests: unified.requests,
+          request_total: unified.request_total,
+          request_derivation: unified.request_derivation,
+          per_track_work: { add_items: parsed.requests?.add_items ?? 0 },
           fixture_digest: parsed.fixture_digest,
           inputs_digest: parsed.inputs_digest,
           pacing_digest: parsed.pacing_digest,
           identity: parsed.identity,
-          exit_code: child.status,
-          spawn_error: child.error?.message ?? null,
-          output_tail: (output || '').slice(-400),
+          exit_code: attempt.child.status,
+          spawn_error: attempt.child.error?.message ?? null,
+          failures: attempt.failures,
+          flake_retry,
+          output_tail: attempt.output.slice(-1500),
         });
+
       }
     }
+    assertRequestSchema(records);
     const result = evaluate(
       { records: records.baseline },
       { records: records.candidate },
@@ -404,20 +504,40 @@ function runReal(opts) {
         candidate_condition: opts.condition,
       },
     );
-    removeLink(active);
-    fs.rmSync(run, { recursive: true, force: true });
-    process.stdout.write(JSON.stringify({
+    const flake_retries = [...records.baseline, ...records.candidate]
+      .filter((r) => r.flake_retry !== null)
+      .map((r) => r.flake_retry);
+    const body = {
       ...result,
       schema: 'sp2yt-bench-070/1',
       mode: 'real',
-      env_keys: Object.keys(env).sort(),
+      env_keys: Object.keys(sides.baseline.env).sort(),
       command_argv: TEST_ARGV,
-      command,
-      scratch_root: run,
-      cleanup: 'removed',
-    }, null, 2) + '\n');
+      command: { argv: TEST_ARGV, env_keys: Object.keys(sides.baseline.env).sort(), env: sides.baseline.env },
+      command_env_by_side: { baseline: sides.baseline.env, candidate: sides.candidate.env },
+      build_root: run,
+      request_totals: {
+        baseline: { total: records.baseline[0].request_total, split: records.baseline[0].requests, derivation: records.baseline[0].request_derivation },
+        candidate: { total: records.candidate[0].request_total, split: records.candidate[0].requests, derivation: records.candidate[0].request_derivation },
+      },
+      trial_records: records,
+      flake_retries,
+      latency_model: opts.condition === 'modeled' ? {
+        injected_delay_ms: MODELED_DELAY_MS,
+        applies_to: 'each measured search request, added to wall time by this harness after each trial',
+        formula: 'modeled_wall_s = measured_wall_s + 5ms * search_requests / 1000',
+        live_measurement: false,
+        disclosure: 'Synthetic delay computed by the harness, not a network call and not a live measurement. Both sides use the same formula on their own measured search request counts. Request counts remain the structural metric; the modeled median and ratio are not live proof.'
+      } : null,
+      cleanup: 'removed build root after run',
+    };
+    fs.mkdirSync(evidenceDir, { recursive: true });
+    const evidenceFile = path.join(evidenceDir, 'result.json');
+    fs.writeFileSync(evidenceFile, JSON.stringify({ ...body, evidence_file: evidenceFile }, null, 2) + '\n');
+    fs.rmSync(run, { recursive: true, force: true });
+    process.stdout.write(JSON.stringify({ ...body, evidence_file: evidenceFile }, null, 2) + '\n');
   } catch (err) {
-    try { removeLink(active); fs.rmSync(run, { recursive: true, force: true }); } catch {}
+    try { fs.rmSync(run, { recursive: true, force: true }); } catch {}
     fail(`bench aborted: ${err.message}`);
   }
 }

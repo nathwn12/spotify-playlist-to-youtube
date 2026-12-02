@@ -11,6 +11,7 @@ use crate::model::*;
 const CREATE_INLINE_MAX: usize = 50;
 const TRANSFER_SLICE: usize = 100;
 const SEARCH_BATCH: usize = 25;
+const ADD_BATCH: usize = TRANSFER_SLICE;
 const SEARCH_WORKERS_START: usize = 4;
 const SEARCH_WORKERS_MIN: usize = 1;
 const SEARCH_WORKERS_MAX: usize = 10;
@@ -1227,67 +1228,80 @@ impl Engine {
             for id in &ids {
                 watched.insert(id.clone());
             }
-            let mut replies: Vec<AddReply> = Vec::new();
+            let mut attempted: usize = 0;
+            let mut failed_from: Option<usize> = None;
             if self.cancel.load(Ordering::SeqCst) {
                 self.mark_not_sent(
                     &todo[at..],
                     "cancelled — your progress is saved; pick up where you left off",
                 );
             } else {
-                self.await_cooldown().await;
-                self.paced_sleep(self.pace.add(), &self.pace.add_sleeps)
-                    .await;
-                self.requests.fetch_add(1, Ordering::SeqCst);
-                let batch_start = Instant::now();
-                match self.yt.add_batch(&rec.playlist_id, &ids).await {
-                    Ok(r) => replies = r,
-                    Err(e) => {
-                        replies = vec![AddReply::Added; ids.len()];
-                        terminal = Some(e);
+                for (part, group) in ids.chunks(ADD_BATCH).enumerate() {
+                    if terminal.is_some() || self.cancel.load(Ordering::SeqCst) {
+                        break;
                     }
-                }
-                let elapsed_ms = batch_start.elapsed().as_millis() as u64;
-                self.add_ms.fetch_add(elapsed_ms, Ordering::SeqCst);
-                self.metric(add_batch_metric(ids.len(), elapsed_ms, false));
-            }
-            replies.resize(
-                ids.len(),
-                AddReply::Unsure("the append batch carried no status".into()),
-            );
-            for (k, (&slot, id)) in chunk.iter().zip(ids.iter()).enumerate() {
-                if terminal.is_some() {
-                    break;
-                }
-                let owned = plan.iter().filter(|v| *v == id).count() as u32;
-                match replies[k].clone() {
-                    AddReply::Added => {
-                        self.set_slot(slot, Outcome::Added, "");
-                        *accepted.entry(id.clone()).or_default() += 1;
-                    }
-                    AddReply::Duplicate => {
-                        self.set_slot(
-                            slot,
-                            Outcome::Duplicate,
-                            "already on your YouTube playlist — this copy was skipped",
-                        );
-                        self.freeze(rec, id, owned);
-                        self.persist(rec)?;
-                    }
-                    AddReply::Unsure(msg) => {
-                        if Self::is_throttle(&msg) {
-                            self.cool_off(&msg).await;
-                            throttle_wait = (throttle_wait * 2).min(Duration::from_millis(20));
+                    attempted += group.len();
+                    self.await_cooldown().await;
+                    self.paced_sleep(self.pace.add(), &self.pace.add_sleeps)
+                        .await;
+                    self.requests.fetch_add(1, Ordering::SeqCst);
+                    let batch_start = Instant::now();
+                    let mut part_replies = match self.yt.add_batch(&rec.playlist_id, group).await {
+                        Ok(r) => r,
+                        Err(e) => {
+                            terminal = Some(e);
+                            failed_from = Some(part * ADD_BATCH);
+                            vec![AddReply::Added; group.len()]
                         }
-                        self.set_slot(
-                            slot,
-                            Outcome::Unverified,
-                            format!(
-                                "YouTube did not confirm this copy — it was left untouched: {}",
-                                msg
-                            ),
-                        );
-                        self.freeze(rec, id, 1);
-                        self.persist(rec)?;
+                    };
+                    let elapsed_ms = batch_start.elapsed().as_millis() as u64;
+                    self.add_ms.fetch_add(elapsed_ms, Ordering::SeqCst);
+                    self.metric(add_batch_metric(group.len(), elapsed_ms, false));
+                    part_replies.resize(
+                        group.len(),
+                        AddReply::Unsure("the append batch carried no status".into()),
+                    );
+                    let first = part * ADD_BATCH;
+                    for (k, (&slot, id)) in chunk[first..first + group.len()]
+                        .iter()
+                        .zip(group.iter())
+                        .enumerate()
+                    {
+                        if terminal.is_some() {
+                            break;
+                        }
+                        let owned = plan.iter().filter(|v| *v == id).count() as u32;
+                        match part_replies[k].clone() {
+                            AddReply::Added => {
+                                self.set_slot(slot, Outcome::Added, "");
+                                *accepted.entry(id.clone()).or_default() += 1;
+                            }
+                            AddReply::Duplicate => {
+                                self.set_slot(
+                                    slot,
+                                    Outcome::Duplicate,
+                                    "already on your YouTube playlist — this copy was skipped",
+                                );
+                                self.freeze(rec, id, owned);
+                                self.persist(rec)?;
+                            }
+                            AddReply::Unsure(msg) => {
+                                if Self::is_throttle(&msg) {
+                                    self.cool_off(&msg).await;
+                                    throttle_wait = (throttle_wait * 2).min(Duration::from_millis(20));
+                                }
+                                self.set_slot(
+                                    slot,
+                                    Outcome::Unverified,
+                                    format!(
+                                        "YouTube did not confirm this copy — it was left untouched: {}",
+                                        msg
+                                    ),
+                                );
+                                self.freeze(rec, id, 1);
+                                self.persist(rec)?;
+                            }
+                        }
                     }
                 }
             }
@@ -1303,7 +1317,7 @@ impl Engine {
                 if Self::verdict(&e) {
                     self.set_error(why.clone());
                 }
-                for &slot in chunk {
+                for &slot in &chunk[failed_from.unwrap_or(0)..] {
                     if Self::verdict(&e) {
                         self.set_slot(slot, Outcome::Refused, why.clone());
                     } else {
@@ -1317,7 +1331,7 @@ impl Engine {
             self.publish(&add_phase, None);
             if let Some(e) = terminal {
                 self.mark_not_sent(
-                    &todo[(at + chunk.len())..],
+                    &todo[(at + attempted)..],
                     "stopped because YouTube refused the transfer — your progress is saved",
                 );
                 self.publish(
@@ -1328,7 +1342,7 @@ impl Engine {
             }
             if self.cancel.load(Ordering::SeqCst) {
                 self.mark_not_sent(
-                    &todo[(at + chunk.len())..],
+                    &todo[(at + attempted)..],
                     "cancelled — your progress is saved; pick up where you left off",
                 );
                 self.publish(

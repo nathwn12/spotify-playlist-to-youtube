@@ -16,6 +16,8 @@ const N: usize = 2000;
 struct Counters {
     spotify: AtomicUsize,
     searches: AtomicUsize,
+    batches: AtomicUsize,
+    reads: AtomicUsize,
     adds: AtomicUsize,
     retries: AtomicUsize,
     workers: AtomicUsize,
@@ -28,6 +30,7 @@ struct FakeYt {
     c: Arc<Counters>,
     lookup: HashMap<String, (usize, Candidate)>,
     entries: Mutex<Vec<String>>,
+    batched: Mutex<Vec<String>>,
 }
 
 #[async_trait]
@@ -81,6 +84,15 @@ impl YtApi for FakeYt {
             title: title.to_string(),
         })
     }
+    async fn add_batch(&self, playlist_id: &str, ids: &[String]) -> Result<Vec<AddReply>> {
+        self.c.batches.fetch_add(1, Ordering::SeqCst);
+        self.batched.lock().unwrap().extend(ids.iter().cloned());
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            out.push(self.add_one(playlist_id, id).await?);
+        }
+        Ok(out)
+    }
     async fn add_one(&self, _playlist_id: &str, video_id: &str) -> Result<AddReply> {
         let t = Instant::now();
         self.c.adds.fetch_add(1, Ordering::SeqCst);
@@ -91,6 +103,7 @@ impl YtApi for FakeYt {
         Ok(AddReply::Added)
     }
     async fn read_playlist(&self, _playlist_id: &str) -> Result<PlaylistRead> {
+        self.c.reads.fetch_add(1, Ordering::SeqCst);
         Ok(PlaylistRead {
             playlist_id: "BENCH070".into(),
             title: "bench".into(),
@@ -211,6 +224,7 @@ async fn bench_070_protocol() {
         c: c.clone(),
         lookup,
         entries: Mutex::new(Vec::new()),
+        batched: Mutex::new(Vec::new()),
     });
     let spotify = Arc::new(FakeSpotify {
         pl: Playlist {
@@ -262,6 +276,17 @@ async fn bench_070_protocol() {
         }
     }
     assert_eq!(ordered, N, "every id is exact and in source order");
+    assert_eq!(
+        c.batches.load(Ordering::SeqCst),
+        21,
+        "one 25-id progressive flush plus twenty 100-id slices take 21 add_batch requests"
+    );
+    let batched: Vec<String> = yt.batched.lock().unwrap().clone();
+    assert_eq!(
+        batched,
+        (0..N).map(|i| format!("v{i:04}")).collect::<Vec<_>>(),
+        "add_batch ids are unchanged, in order and not duplicated across batches"
+    );
     assert_eq!(snap.counts.skipped, 0, "quality parity: nothing skipped");
     assert_eq!(snap.counts.added, N, "every copy was read back and added");
     let rec = store.created_load("bench070").unwrap();
@@ -284,6 +309,8 @@ async fn bench_070_protocol() {
     println!("bench stage add {}s", secs(c.add_ns.load(Ordering::SeqCst)));
     println!("bench request spotify_read {}", c.spotify.load(Ordering::SeqCst));
     println!("bench request search {}", c.searches.load(Ordering::SeqCst));
-    println!("bench request add {}", c.adds.load(Ordering::SeqCst));
+    println!("bench request add_items {}", c.adds.load(Ordering::SeqCst));
+    println!("bench request add_batch {}", c.batches.load(Ordering::SeqCst));
+    println!("bench request read_playlist {}", c.reads.load(Ordering::SeqCst));
     println!("bench identity video_id_ordered {ordered}/{N}");
 }
