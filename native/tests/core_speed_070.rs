@@ -66,8 +66,15 @@ impl YtApi for FakeYt {
         &self,
         title: &str,
         _privacy: Privacy,
-        _ids: &[String],
+        ids: &[String],
     ) -> Result<CreateReply> {
+        let mut entries = self.entries.lock().unwrap();
+        for id in ids {
+            if !id.is_empty() {
+                entries.push(id.clone());
+            }
+        }
+        drop(entries);
         Ok(CreateReply {
             playlist_id: "BENCH070".into(),
             url: "https://music.youtube.com/playlist?list=BENCH070".into(),
