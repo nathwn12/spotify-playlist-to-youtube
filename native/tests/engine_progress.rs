@@ -381,7 +381,7 @@ async fn wait_for(predicate: impl Fn() -> bool) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn incomplete_read_does_not_stop_the_run() {
+async fn incomplete_read_stops_further_slices() {
     let n = 379;
     let (yt, store, engine) = setup(n);
     yt.set_reads(vec![false, false, false, false]);
@@ -390,22 +390,51 @@ async fn incomplete_read_does_not_stop_the_run() {
 
     assert_eq!(
         yt.add_count(),
-        n,
-        "every batch is sent even when every read-back is short"
+        25,
+        "a short read stops before the next slice is sent"
     );
     let snap = engine.snapshot();
-    assert_eq!(snap.done, n, "progress reaches the whole playlist");
-    assert_eq!(snap.counts.added, n, "every copy is counted as added");
-    assert_eq!(snap.counts.not_sent, 0, "nothing is left unsent");
+    assert_eq!(snap.done, n, "every row reaches a final outcome");
+    assert_eq!(snap.counts.added, 25, "only the proved slice is counted");
+    assert_eq!(snap.counts.not_sent, n - 25, "every remaining row is named");
     assert!(snap.error.is_none(), "a short read is not a terminal error");
     assert!(
-        snap.summary.contains(&format!("added {n} of {n}")),
-        "the summary states the real total"
+        snap.summary.contains(&format!("needs a look {}", n - 25)),
+        "the summary names what is left for retry"
     );
     assert_eq!(
+        store.created_load("sp").unwrap().complete,
+        false,
+        "a short read never marks the transfer complete"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn short_read_names_unsent_rows_with_a_retryable_reason() {
+    let n = 60;
+    let (yt, _store, engine) = setup(n);
+    yt.set_reads(vec![false, false]);
+    start(&engine);
+    wait_idle(&engine).await;
+    let row = engine.rows_page(25, 1).remove(0);
+    assert_eq!(row.outcome, Outcome::NotSent, "the rest is not sent");
+    assert!(
+        row.reason.contains("playlist read came back short") && row.reason.contains("retry"),
+        "the reason is displayable and retryable: {row:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn short_read_does_not_raise_the_resume_floor() {
+    let n = 60;
+    let (yt, store, engine) = setup(n);
+    yt.set_reads(vec![false, false]);
+    start(&engine);
+    wait_idle(&engine).await;
+    assert_eq!(
         store.created_load("sp").unwrap().floor,
-        n,
-        "the resume floor keeps what was read"
+        0,
+        "only a complete read may raise the resume floor"
     );
 }
 
@@ -506,7 +535,7 @@ async fn five_hundred_plan_survives_a_short_read_and_a_duplicate() {
     let mut replies = vec![AddReply::Added; 250];
     replies.push(AddReply::Duplicate);
     yt.set_replies(replies);
-    yt.set_reads(vec![true, true, true, false]);
+    yt.set_reads(vec![true, true, true, true]);
     start(&engine);
     wait_idle(&engine).await;
 
@@ -547,7 +576,7 @@ async fn five_hundred_plan_survives_a_short_read_and_a_duplicate() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn five_thousand_plan_completes_with_short_reads_and_a_throttle() {
+async fn five_thousand_plan_completes_with_a_throttle() {
     let n = 5000;
     let (yt, store, engine) = setup(n);
     let mut replies = vec![AddReply::Added; 2000];
@@ -557,13 +586,12 @@ async fn five_thousand_plan_completes_with_short_reads_and_a_throttle() {
     replies.extend(vec![AddReply::Added; 1499]);
     replies.push(AddReply::Duplicate);
     yt.set_replies(replies);
-    yt.short_reads();
     let started = Instant::now();
     start(&engine);
     wait_idle(&engine).await;
     let elapsed = started.elapsed();
     println!(
-        "5000-plan run with short reads and a throttle: {:?}",
+        "5000-plan run with a throttle: {:?}",
         elapsed
     );
     assert!(

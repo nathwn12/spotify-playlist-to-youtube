@@ -16,6 +16,7 @@ const SEARCH_WORKERS_START: usize = 4;
 const SEARCH_WORKERS_MIN: usize = 1;
 const SEARCH_WORKERS_MAX: usize = 10;
 const SOFT_SEARCH_MAX: usize = 8;
+const SHORT_READ_REASON: &str = "not sent - YouTube's playlist read came back short; retry to continue";
 
 /// YouTube playlist cap; a larger plan is split into sequential shards.
 pub const YT_PLAYLIST_CAP: usize = 5000;
@@ -250,6 +251,7 @@ pub struct Engine {
     spotify: SharedSpotify,
     state: Mutex<State>,
     cancel: AtomicBool,
+    short_read: AtomicBool,
     next_run: AtomicU64,
     search_worker_limit: AtomicU64,
     decider: Decider,
@@ -286,6 +288,7 @@ impl Engine {
             spotify,
             state: Mutex::new(State::default()),
             cancel: AtomicBool::new(false),
+            short_read: AtomicBool::new(false),
             next_run: AtomicU64::new(0),
             search_worker_limit: AtomicU64::new(SEARCH_WORKERS_START as u64),
             decider,
@@ -584,6 +587,7 @@ impl Engine {
         st.version += 1;
         st.last = Some(request.clone());
         self.cancel.store(false, Ordering::SeqCst);
+        self.short_read.store(false, Ordering::SeqCst);
         Ok(run_id)
     }
 
@@ -822,6 +826,12 @@ impl Engine {
             let n = n as usize;
             (n > SEARCH_WORKERS_MIN).then(|| (n - 1) as u64)
         });
+    }
+
+    fn note_floor(rec: &mut Created, entries: &[String], complete: bool) {
+        if complete {
+            rec.floor = rec.floor.max(entries.len());
+        }
     }
 
     fn watched_counts(watched: &HashSet<String>, entries: &[String]) -> HashMap<String, usize> {
@@ -1140,6 +1150,9 @@ impl Engine {
                     retry_after_applied,
                 ));
             if let Some(p) = progressive.as_deref_mut() {
+                if self.short_read.load(Ordering::SeqCst) {
+                    continue;
+                }
                 let have = self.lock().plan.len();
                 if have > p.appended && (!p.flushed || have - p.appended >= TRANSFER_SLICE) {
                     p.flush(self).await?;
@@ -1201,6 +1214,10 @@ impl Engine {
         let total = self.lock().view.total;
         let mut throttle_wait = Duration::from_millis(1);
         while at < todo.len() {
+            if self.short_read.load(Ordering::SeqCst) {
+                self.mark_not_sent(&todo[at..], SHORT_READ_REASON);
+                break;
+            }
             if self.cancel.load(Ordering::SeqCst) {
                 self.mark_not_sent(
                     &todo[at..],
@@ -1220,7 +1237,6 @@ impl Engine {
             self.phase(&add_phase);
             let before = seen.clone();
             let counted_at = entries.len();
-            rec.floor = rec.floor.max(entries.len());
             self.persist(rec)?;
             let mut accepted: HashMap<String, usize> = HashMap::new();
             let mut terminal: Option<AppError> = None;
@@ -1355,7 +1371,20 @@ impl Engine {
             let (read_entries, read_complete) = self.paced_playlist_read(&rec.playlist_id).await;
             *entries = read_entries;
             complete = read_complete;
-            rec.floor = rec.floor.max(entries.len());
+            Self::note_floor(rec, entries, complete);
+            if !complete {
+                self.short_read.store(true, Ordering::SeqCst);
+                let rows = self.lock().rows.len();
+                self.mark_rows_not_sent(0, rows, SHORT_READ_REASON);
+                self.mark_not_sent(&todo[(at + attempted)..], SHORT_READ_REASON);
+                rec.complete = false;
+                self.persist(rec)?;
+                self.publish(
+                    "done",
+                    Some("stopped - YouTube's playlist read came back short; press retry to continue"),
+                );
+                return Ok(false);
+            }
             if entries.len() >= counted_at {
                 for id in &entries[counted_at..] {
                     if watched.contains(id) {
@@ -1618,13 +1647,13 @@ impl Engine {
                 todo.push(slot);
             }
         }
-        rec.floor = rec.floor.max(entries.len());
+        Self::note_floor(&mut rec, &entries, complete);
         self.persist(&rec)?;
         self.publish("checking what YouTube saved", Some(&note));
         if todo.is_empty() {
             self.phase("checking what YouTube saved");
             let (again, again_complete) = self.paced_playlist_read(&rec.playlist_id).await;
-            rec.floor = rec.floor.max(again.len());
+            Self::note_floor(&mut rec, &again, again_complete);
             self.persist(&rec)?;
             let settled = if again_complete {
                 self.reconcile(&mut rec, plan, &again).await
@@ -1718,7 +1747,7 @@ impl Engine {
                 todo.push(slot);
             }
         }
-        rec.floor = rec.floor.max(entries.len());
+        Self::note_floor(rec, &entries, complete);
         self.persist(rec)?;
         self.publish("checking what YouTube saved", Some(&note));
         if todo.is_empty() {
@@ -1902,6 +1931,10 @@ impl Engine {
             };
             self.search_inner(tracks, Some(&mut progressive)).await?;
         }
+        if self.short_read.load(Ordering::SeqCst) {
+            let rows = self.lock().rows.len();
+            self.mark_rows_not_sent(0, rows, SHORT_READ_REASON);
+        }
         let plan = self.lock().plan.clone();
         rec.plan = plan[..YT_PLAYLIST_CAP.min(plan.len())].to_vec();
         self.lock().spotify_ids.push(spotify_id.to_string());
@@ -1950,7 +1983,7 @@ impl Engine {
         self.phase("checking what YouTube saved");
         self.requests.fetch_add(1, Ordering::SeqCst);
         let (again, again_complete) = self.paced_playlist_read(&rec.playlist_id).await;
-        rec.floor = rec.floor.max(again.len());
+        Self::note_floor(&mut rec, &again, again_complete);
         let settled = if again_complete {
             self.reconcile(&mut rec, &plan, &again).await
         } else {
@@ -2787,7 +2820,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn short_read_keeps_sending_and_marks_nothing_unsent() {
+    async fn short_read_stops_before_the_next_slice() {
         let yt = FakeYt::with(true);
         yt.set_reads(vec![true, false]);
         let store = Arc::new(FakeStore::default());
@@ -2796,14 +2829,18 @@ mod tests {
         wait_idle(&e).await;
         assert_eq!(
             yt.add_count(),
-            170,
-            "a short read does not stop the next slice"
+            125,
+            "a short read stops before the next slice is sent"
         );
-        assert_eq!(e.snapshot().counts.not_sent, 0);
+        assert_eq!(e.snapshot().counts.not_sent, 170 - 125);
         assert!(e.snapshot().error.is_none(), "a short read is not an error");
         assert!(
-            store.created_load("sp").unwrap().complete,
-            "a later complete read proves every copy"
+            !store.created_load("sp").unwrap().complete,
+            "a short read never marks the transfer complete"
+        );
+        assert!(
+            e.rows_page(125, 1)[0].reason.contains("playlist read came back short"),
+            "the unsent row carries the retryable reason"
         );
     }
 

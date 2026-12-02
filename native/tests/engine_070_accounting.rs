@@ -369,11 +369,16 @@ async fn failed_playlist_read_names_the_failure_on_every_unproved_copy() {
     let snap = engine.snapshot();
     assert!(!rec.complete, "a failed read cannot publish completeness");
     assert_eq!(snap.counts.added, 0, "nothing is confirmed without a read");
-    assert_eq!(snap.counts.unverified, CONFIRMED + 1);
-    assert_eq!(snap.counts.duplicate, 1);
+    assert_eq!(snap.counts.unverified, CONFIRMED + 1, "all 25 sent copies are unproven");
+    assert_eq!(snap.counts.duplicate, 0, "the last id was never sent");
+    assert_eq!(snap.counts.not_sent, 1, "the unsent id is named");
     assert_eq!(snap.counts.skipped, 1);
     assert_eq!(snap.done, DETECTED, "every row still has a terminal outcome");
-    assert_eq!(yt.add_log().len(), PLANNED, "a failed read never re-sends a copy");
+    assert_eq!(yt.add_log().len(), 25, "a failed read stops before the last id is sent");
+    assert!(
+        engine.rows_page(25, 1)[0].reason.contains("playlist read came back short"),
+        "the unsent row carries the retryable reason"
+    );
 
     let all_rows = engine.rows_page(0, DETECTED);
     let explained: Vec<&Row> = all_rows
@@ -402,7 +407,12 @@ async fn partial_read_names_the_check_that_could_not_answer() {
     assert_eq!(snap.counts.added, CONFIRMED - 2);
     assert_eq!(snap.counts.unverified, 3);
     assert_eq!(snap.done, DETECTED);
-    assert_eq!(yt.add_log().len(), PLANNED, "a partial read never re-sends a copy");
+    assert_eq!(snap.counts.not_sent, 1, "the last id is not sent after a partial read");
+    assert_eq!(yt.add_log().len(), 25, "a partial read stops before the last id is sent");
+    assert!(
+        engine.rows_page(25, 1)[0].reason.contains("playlist read came back short"),
+        "the unsent row carries the retryable reason"
+    );
 
     let all_rows = engine.rows_page(0, DETECTED);
     let hidden: Vec<&Row> = all_rows
