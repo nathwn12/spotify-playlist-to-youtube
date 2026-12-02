@@ -55,6 +55,12 @@ struct UndoState {
     previous_source: String,
 }
 
+#[derive(Clone)]
+struct ItemResults {
+    rows: Vec<Row>,
+    elapsed: Duration,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum CookieStatus {
     Empty,
@@ -208,7 +214,6 @@ pub struct App {
     undo: Option<UndoState>,
 
     settings: Settings,
-    watch_folder: String,
     notice: Option<String>,
     notice_failed: bool,
     reset_confirm: bool,
@@ -223,6 +228,7 @@ pub struct App {
     queue_running: bool,
     active_index: Option<usize>,
     run_id: u64,
+    queue_started: Option<Instant>,
     run_started: Option<Instant>,
     view: RunView,
     sheet_open: bool,
@@ -255,6 +261,8 @@ pub struct App {
     outcome_dirty: bool,
     last_outcome_rebuild: Option<Instant>,
     filtered: Vec<usize>,
+    filtered_source: Option<String>,
+    results: HashMap<String, ItemResults>,
     filter: usize,
     scroll_offset: f32,
     scroll_to: Option<f32>,
@@ -377,7 +385,6 @@ pub fn run() -> eframe::Result<()> {
                 saved_expires_at: 0,
                 undo: None,
                 settings: settings.clone(),
-                watch_folder: settings.watch_folder.clone().unwrap_or_default(),
                 notice: None,
                 notice_failed: false,
                 reset_confirm: false,
@@ -391,6 +398,7 @@ pub fn run() -> eframe::Result<()> {
                 queue_running: false,
                 active_index: None,
                 run_id: 0,
+                queue_started: None,
                 run_started: None,
                 view: RunView::default(),
                 sheet_open,
@@ -421,6 +429,8 @@ pub fn run() -> eframe::Result<()> {
                 outcome_dirty: true,
                 last_outcome_rebuild: None,
                 filtered: Vec::new(),
+                filtered_source: None,
+                results: HashMap::new(),
                 filter: 0,
                 scroll_offset: 0.0,
                 scroll_to: None,
@@ -455,15 +465,6 @@ pub fn run() -> eframe::Result<()> {
             if crate::demo_mode() {
                 app.seed_demo(DEMO_URL);
             }
-            let tx = app.reply_tx.clone();
-            let detection_rt = app.rt.clone();
-            let watch_folder = app.watch_folder.clone();
-            detection_rt.spawn(async move {
-                let _ = tx.send(Reply {
-                    generation: 0,
-                    kind: ReplyKind::Detected(backends::detect_cookie(&watch_folder)),
-                });
-            });
             Ok(Box::new(app))
         }),
     )
@@ -510,7 +511,6 @@ impl App {
             saved_expires_at: 0,
             undo: None,
             settings: Settings::default(),
-            watch_folder: String::new(),
             notice: None,
             notice_failed: false,
             reset_confirm: false,
@@ -524,6 +524,7 @@ impl App {
             queue_running: false,
             active_index: None,
             run_id: 0,
+            queue_started: None,
             run_started: None,
             view: RunView::default(),
             sheet_open: false,
@@ -554,6 +555,8 @@ impl App {
             outcome_dirty: false,
             last_outcome_rebuild: None,
             filtered: Vec::new(),
+            filtered_source: None,
+            results: HashMap::new(),
             filter: 0,
             scroll_offset: 0.0,
             scroll_to: None,
@@ -876,7 +879,7 @@ impl App {
         });
         let focused = ctx.memory(|memory| memory.focused());
         let link_focused = focused == Some(egui::Id::new("add-link"));
-        let field_focused = link_focused || focused == Some(egui::Id::new("watch-folder"));
+        let field_focused = link_focused;
         #[cfg(test)]
         let image_clipboard = self.test_image_clipboard;
         #[cfg(not(test))]
@@ -925,9 +928,47 @@ impl App {
             self.set_notice("Cannot remove a running playlist", false);
             return;
         }
+        self.drop_results(selected);
         logic::remove_at(&mut self.queue, selected);
         self.selected = logic::move_selection(self.selected, self.queue.len(), 0);
         self.save_state();
+    }
+
+    fn freeze_results(&mut self, index: usize) {
+        let Some(item) = self.queue.get(index) else {
+            return;
+        };
+        let key = item.id.clone();
+        let total = self.view.total.max(self.engine.row_count());
+        let mut rows = Vec::new();
+        let mut start = 0;
+        while start < total {
+            let page = self.engine.rows_page(start, 256);
+            if page.is_empty() {
+                break;
+            }
+            start += page.len();
+            rows.extend(page);
+        }
+        let elapsed = self
+            .run_started
+            .or(self.queue_started)
+            .map(|then| then.elapsed())
+            .unwrap_or_default();
+        self.results.insert(key, ItemResults { rows, elapsed });
+        self.filtered_source = None;
+    }
+
+    fn drop_results(&mut self, index: usize) {
+        let Some(item) = self.queue.get(index) else {
+            return;
+        };
+        let key = item.id.clone();
+        if self.filtered_source.as_deref() == Some(key.as_str()) {
+            self.filtered_source = None;
+            self.filtered.clear();
+        }
+        self.results.remove(&key);
     }
 
     fn start_queue(&mut self) {
@@ -943,12 +984,14 @@ impl App {
             return;
         }
         self.queue_running = true;
+        self.queue_started = Some(Instant::now());
         self.notice = None;
     }
 
     fn cancel_queue(&mut self) {
         self.queue_running = false;
         if let Some(index) = self.active_index {
+            self.freeze_results(index);
             if index < self.queue.len() {
                 self.queue[index].status = QueueStatus::Cancelled;
                 self.queue[index].resumable = true;
@@ -957,6 +1000,7 @@ impl App {
         self.engine.cancel(self.run_id);
         self.active_index = None;
         self.run_started = None;
+        self.queue_started = None;
         self.set_notice("Transfer cancelled, resumable", false);
         self.save_state();
     }
@@ -1007,6 +1051,9 @@ impl App {
         self.selected = None;
         self.outcomes.clear();
         self.filtered.clear();
+        self.filtered_source = None;
+        self.results.clear();
+        self.queue_started = None;
         self.clear_confirm = false;
         self.set_notice("Queue cleared", false);
         self.save_state();
@@ -1051,7 +1098,9 @@ impl App {
                     .map(|then| then.elapsed() >= Duration::from_millis(250))
                     .unwrap_or(true)
             {
-                self.active_index = None;
+                if let Some(index) = self.active_index.take() {
+                    self.freeze_results(index);
+                }
                 self.run_started = None;
                 ctx.request_repaint();
             }
@@ -1379,6 +1428,7 @@ impl App {
                 }
             }
             self.rebuild_filtered();
+            self.filtered_source = None;
             self.outcome_dirty = false;
             self.last_outcome_rebuild = Some(Instant::now());
             ctx.request_repaint();
@@ -1390,13 +1440,28 @@ impl App {
 
     fn rebuild_filtered(&mut self) {
         let filter = logic::Filter(self.filter);
-        self.filtered = self
-            .outcomes
-            .iter()
-            .enumerate()
-            .filter(|(_, outcome)| filter.matches(outcome))
-            .map(|(index, _)| index)
-            .collect();
+        self.filtered = if self.active_index.is_some() {
+            self.outcomes
+                .iter()
+                .enumerate()
+                .filter(|(_, outcome)| filter.matches(outcome))
+                .map(|(index, _)| index)
+                .collect()
+        } else {
+            let rows = self
+                .selected
+                .and_then(|index| self.queue.get(index))
+                .and_then(|item| self.results.get(&item.id))
+                .map(|result| result.rows.as_slice());
+            rows.map(|rows| {
+                rows.iter()
+                    .enumerate()
+                    .filter(|(_, row)| filter.matches(&row.outcome))
+                    .map(|(index, _)| index)
+                    .collect()
+            })
+            .unwrap_or_default()
+        };
     }
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
@@ -1618,7 +1683,9 @@ impl App {
                             return;
                         };
                         for index in bounds {
-                            let item = self.queue[index].clone();
+                            let Some(item) = self.queue.get(index).cloned() else {
+                                continue;
+                            };
                             let shown_total = item.total;
                             #[cfg(test)]
                             {
@@ -1748,6 +1815,7 @@ impl App {
                                             .put(remove_rect, Button::new("×").frame(false))
                                             .clicked()
                                         {
+                                            self.drop_results(index);
                                             logic::remove_at(&mut self.queue, index);
                                             self.selected = logic::move_selection(
                                                 self.selected,
@@ -1817,13 +1885,27 @@ impl App {
                 return;
             };
             let item = self.queue[index].clone();
+            let retained = if self.active_index.is_none() {
+                self.results.get(&item.id).cloned()
+            } else {
+                None
+            };
+            let source = if self.active_index.is_some() {
+                None
+            } else {
+                Some(item.id.clone())
+            };
+            if self.filtered_source != source {
+                self.filtered_source = source;
+                self.rebuild_filtered();
+            }
             ui.add_space(8.0);
-            if self.active_index.is_none() && item.preview_tracks.is_empty() {
+            if self.active_index.is_none() && retained.is_none() && item.preview_tracks.is_empty() {
                 ui.add_space(6.0);
                 ui.colored_label(theme::FAINT, "Reading playlist");
                 return;
             }
-            if self.active_index.is_none() {
+            if self.active_index.is_none() && retained.is_none() {
                 ui.add_space(6.0);
                 {
                     let width = ui.available_width();
@@ -1889,26 +1971,49 @@ impl App {
                         theme::INK,
                         RichText::new(logic::truncate(&item.name, 48)).strong(),
                     );
-                    theme::mono(
-                        ui,
-                        &logic::format_progress(self.view.done, self.view.total),
-                        theme::MUTED,
-                    );
-                    let (added, skipped, attention) = logic::live_counts(&self.view);
+                    let (done, total) = retained
+                        .as_ref()
+                        .map(|result| (result.rows.len(), result.rows.len()))
+                        .unwrap_or((self.view.done, self.view.total));
+                    theme::mono(ui, &logic::format_progress(done, total), theme::MUTED);
+                    let (added, skipped, attention) = retained
+                        .as_ref()
+                        .map(|result| {
+                            let counts = logic::filter_counts_of(&result.rows);
+                            (counts.0, counts.1, counts.2)
+                        })
+                        .unwrap_or_else(|| logic::live_counts(&self.view));
                     theme::mono(
                         ui,
                         &format!("{added} added · {skipped} skipped · {attention} need a look"),
                         theme::FAINT,
                     );
+                    let elapsed = retained
+                        .as_ref()
+                        .map(|result| result.elapsed)
+                        .or_else(|| self.run_started.or(self.queue_started).map(|then| then.elapsed()));
+                    if let Some(elapsed) = elapsed {
+                        theme::mono(
+                            ui,
+                            &format!("Elapsed {}", logic::elapsed_label(elapsed)),
+                            theme::FAINT,
+                        );
+                    }
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.colored_label(theme::MUTED, logic::live_phase(&self.view));
+                    let phase = if retained.is_some() {
+                        "finished".to_owned()
+                    } else {
+                        logic::live_phase(&self.view)
+                    };
+                    ui.colored_label(theme::MUTED, phase);
                 });
             });
             ui.add_space(6.0);
             let (rule, _) =
                 ui.allocate_exact_size(egui::vec2(ui.available_width(), 3.0), Sense::hover());
-            let pulsing = self
+            let pulsing = retained.is_none()
+                && self
                 .pulse_since
                 .map(|then| then.elapsed() < Duration::from_millis(180))
                 .unwrap_or(false);
@@ -1920,7 +2025,12 @@ impl App {
             ui.painter().rect_filled(rule, 1.0, ink);
             ui.add_space(8.0);
             if self.filtered.is_empty() {
-                ui.colored_label(theme::FAINT, "Waiting for the first result");
+                let empty = if retained.is_some() {
+                    "No rows match this filter"
+                } else {
+                    "Waiting for the first result"
+                };
+                ui.colored_label(theme::FAINT, empty);
                 return;
             }
             manifest_header(ui);
@@ -1939,12 +2049,16 @@ impl App {
                 };
                 for slot in bounds {
                     let row_index = self.filtered[slot];
-                    let row = self
-                        .engine
-                        .rows_page(row_index, 1)
-                        .into_iter()
-                        .next()
-                        .unwrap_or_default();
+                    let row = retained
+                        .as_ref()
+                        .and_then(|result| result.rows.get(row_index).cloned())
+                        .unwrap_or_else(|| {
+                            self.engine
+                                .rows_page(row_index, 1)
+                                .into_iter()
+                                .next()
+                                .unwrap_or_default()
+                        });
                     let landing = self.landings.get(&row_index).copied();
                     manifest_row(ui, &row, self.accent, landing);
                 }
@@ -2079,22 +2193,6 @@ impl App {
                             }
                         }
                     });
-                    ui.add_space(8.0);
-                    ui.colored_label(theme::MUTED, "Watch folder");
-                    let response = ui.add_sized(
-                        [296.0, theme::HIT],
-                        egui::TextEdit::singleline(&mut self.watch_folder)
-                            .id(egui::Id::new("watch-folder"))
-                            .hint_text("optional folder"),
-                    );
-                    if response.changed() {
-                        self.settings.watch_folder = if self.watch_folder.trim().is_empty() {
-                            None
-                        } else {
-                            Some(self.watch_folder.clone())
-                        };
-                        let _ = self.store.save_settings(&self.settings);
-                    }
                     ui.add_space(12.0);
                     ui.colored_label(theme::MUTED, "Filters");
                     let chip_width = ((ui.available_width() - 16.0) / 3.0).max(64.0);
@@ -2151,6 +2249,11 @@ impl App {
                         self.queue_running = false;
                         self.active_index = None;
                         self.queue.clear();
+                        self.outcomes.clear();
+                        self.filtered.clear();
+                        self.filtered_source = None;
+                        self.results.clear();
+                        self.queue_started = None;
                         self.reset_confirm = false;
                         self.set_notice("Queue and transfer reset", false);
                         self.save_state();
@@ -2173,9 +2276,10 @@ impl App {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.horizontal(|ui| {
                         if self.queue_running {
-                            if ui
-                                .add_sized([180.0, 36.0], Button::new("Cancel").fill(theme::FAILED))
-                                .clicked()
+                            let response = ui
+                                .add_sized([180.0, 36.0], Button::new("Cancel").fill(theme::FAILED));
+                            self.region("cancel", response.rect);
+                            if response.clicked()
                             {
                                 self.cancel_queue();
                             }
@@ -2234,10 +2338,11 @@ impl App {
                         };
                         let mut clear_clicked = false;
                         ui.add_enabled_ui(decision != logic::ClearQueue::Disabled, |ui| {
-                            clear_clicked = ui
+                            let response = ui
                                 .add_sized([120.0, 36.0], Button::new(label).frame(false))
-                                .on_hover_text(hover)
-                                .clicked();
+                                .on_hover_text(hover);
+                            self.region("clear", response.rect);
+                            clear_clicked = response.clicked();
                         });
                         if clear_clicked {
                             match decision {
@@ -2607,7 +2712,6 @@ impl App {
     ) -> Self {
         let mut app = Self::test_app(store, yt, spotify, engine, rt);
         app.settings = settings.clone();
-        app.watch_folder = settings.watch_folder.clone().unwrap_or_default();
         app.queue = saved.queue.clone();
         app.sheet_open = initial_sheet_open(&saved, &settings);
         app.fresh_start = !saved.seen;
@@ -2848,21 +2952,6 @@ impl App {
         self.poll_replies();
         self.poll_clipboard(Some(ctx), false);
         if self
-            .last_detection
-            .map(|then| then.elapsed() >= Duration::from_secs(5))
-            .unwrap_or(true)
-        {
-            self.last_detection = Some(Instant::now());
-            let folder = self.watch_folder.clone();
-            let tx = self.reply_tx.clone();
-            self.rt.spawn(async move {
-                let _ = tx.send(Reply {
-                    generation: 0,
-                    kind: ReplyKind::Detected(backends::detect_cookie(&folder)),
-                });
-            });
-        }
-        if self
             .success_banner
             .as_ref()
             .map(|(_, at)| at.elapsed() >= Duration::from_secs(6))
@@ -3026,8 +3115,23 @@ impl App {
         self.notice_failed
     }
     #[cfg(test)]
-    pub fn test_watch_folder(&self) -> &str {
-        &self.watch_folder
+    pub fn test_active_elapsed(&self) -> Option<Duration> {
+        self.run_started
+            .or(self.queue_started)
+            .map(|then| then.elapsed())
+    }
+    #[cfg(test)]
+    pub fn test_result_elapsed(&self, index: usize) -> Option<Duration> {
+        self.queue
+            .get(index)
+            .and_then(|item| self.results.get(&item.id))
+            .map(|result| result.elapsed)
+    }
+    #[cfg(test)]
+    pub fn test_result_keys(&self) -> Vec<String> {
+        let mut keys: Vec<String> = self.results.keys().cloned().collect();
+        keys.sort();
+        keys
     }
 }
 
