@@ -85,9 +85,35 @@ impl YtApi for FakeYt {
         })
     }
 
-    async fn add_one(&self, _playlist_id: &str, _video_id: &str) -> Result<AddReply> {
-        self.state.lock().unwrap().adds += 1;
+    async fn add_one(&self, _playlist_id: &str, video_id: &str) -> Result<AddReply> {
+        let mut st = self.state.lock().unwrap();
+        st.adds += 1;
+        if self.drops.contains(video_id) {
+            return Ok(AddReply::Added);
+        }
+        let mapped = match self.rename_first.get(video_id) {
+            Some(to) if st.renamed_once.insert(video_id.to_string()) => to.clone(),
+            _ => self
+                .renames
+                .get(video_id)
+                .cloned()
+                .unwrap_or_else(|| video_id.to_string()),
+        };
+        st.entries.push(mapped);
+        if self.extra_copy && st.entries.len() == 1 {
+            if let Some(first) = st.entries.first().cloned() {
+                st.entries.push(first);
+            }
+        }
         Ok(AddReply::Added)
+    }
+
+    async fn add_batch(&self, playlist_id: &str, ids: &[String]) -> Result<Vec<AddReply>> {
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            out.push(self.add_one(playlist_id, id).await?);
+        }
+        Ok(out)
     }
 
     async fn read_playlist(&self, _playlist_id: &str) -> Result<PlaylistRead> {
@@ -320,7 +346,7 @@ async fn inline_read_reconciles_renamed_tracks_and_completes() {
     assert!(rec.complete, "a complete read proved every intended copy");
     assert_eq!(snap.counts.unverified, 0, "no copy is left unverified");
     assert_eq!(snap.counts.added, 46, "every planned copy landed");
-    assert_eq!(yt.add_count(), 0, "the whole plan travelled inline");
+    assert_eq!(yt.add_count(), 46, "every planned copy was appended");
     assert!(
         snap.summary.contains("added 46 of 47"),
         "the summary names the true added count: {}",
@@ -340,13 +366,14 @@ async fn retry_after_reconciliation_sends_nothing_twice() {
     wait_idle(&engine).await;
     assert!(store.created_load("sp").unwrap().complete);
     let reads = yt.read_count();
+    let first_adds = yt.add_count();
 
     start(&engine);
     wait_idle(&engine).await;
 
     assert_eq!(
         yt.add_count(),
-        0,
+        first_adds,
         "a retry never re-adds a reconciled track"
     );
     assert!(
@@ -558,7 +585,7 @@ async fn duplicate_plan_id_keeps_exact_attribution_precedence() {
         rec.unknown
     );
     assert!(rec.complete);
-    assert_eq!(yt.add_count(), 0);
+    assert_eq!(yt.add_count(), 2);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

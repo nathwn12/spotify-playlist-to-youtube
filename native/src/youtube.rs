@@ -336,6 +336,21 @@ impl Client {
     }
 }
 
+/// Provider behaviour unverified — community/history evidence only: the evidenced
+/// empty-create form omits `videoIds` rather than sending an empty array.
+pub fn create_request_body(title: &str, privacy: Privacy, video_ids: &[String]) -> Value {
+    let mut body = json!({
+        "context": {"client": client()},
+        "title": title,
+        "description": "",
+        "privacyStatus": privacy.as_yt(),
+    });
+    if !video_ids.is_empty() {
+        body["videoIds"] = json!(video_ids);
+    }
+    body
+}
+
 #[async_trait]
 impl YtApi for Client {
     async fn search(&self, query: &str) -> Result<Vec<Candidate>> {
@@ -361,19 +376,13 @@ impl YtApi for Client {
         privacy: Privacy,
         video_ids: &[String],
     ) -> Result<CreateReply> {
-        let inline: Vec<&str> = video_ids
+        let inline: Vec<String> = video_ids
             .iter()
-            .map(String::as_str)
             .filter(|s| !s.is_empty())
             .take(CREATE_INLINE_MAX)
+            .cloned()
             .collect();
-        let body = json!({
-            "context": {"client": client()},
-            "title": title,
-            "description": "",
-            "privacyStatus": privacy.as_yt(),
-            "videoIds": inline,
-        });
+        let body = create_request_body(title, privacy, &inline);
         let reply = match self
             .post(
                 &endpoint("playlist/create"),
@@ -452,52 +461,37 @@ impl YtApi for Client {
                 return Err(e);
             }
         };
-        let status = reply.status;
-        let text = reply.text;
-        let code = status.as_u16();
-        if code == 429 || code >= 500 {
-            let hint = match reply.retry_after {
-                Some(secs) => format!("Retry-After: {}s", secs),
-                None => format!("HTTP {}", code),
-            };
-            return Ok(AddReply::Unsure(format!(
-                "add answered {} — not resending ({})",
-                hint,
-                text.trim()
-            )));
+        add_reply_from(&reply)
+    }
+
+    /// One request carries every ACTION_ADD_VIDEO in input order. The endpoint
+    /// answers one global status, so that status is surfaced to every item; an
+    /// ambiguous reply makes every item Unsure and nothing is replayed.
+    async fn add_batch(&self, playlist_id: &str, video_ids: &[String]) -> Result<Vec<AddReply>> {
+        if video_ids.is_empty() {
+            return Ok(Vec::new());
         }
-        if !status.is_success() {
-            return Err(with_retry(status_error(code, true), reply.retry_after));
-        }
-        let st = reply_status(&text);
-        if st.contains("RATE_LIMIT_EXCEEDED") || st.contains("RESOURCE_EXHAUSTED") {
-            return Ok(AddReply::Unsure(format!(
-                "YouTube asked us to slow down — not resending ({})",
-                st
-            )));
-        }
-        if text.contains("unusual traffic") || text.contains("bot wall") {
-            return Ok(AddReply::Unsure(
-                "YouTube asked us to slow down — not resending (bot wall)".into(),
-            ));
-        }
-        if st.starts_with("STATUS_DUPLICATE") || is_duplicate_reply(&text, &st) {
-            return Ok(AddReply::Duplicate);
-        }
-        if st.starts_with("STATUS_UNSURE") {
-            return Ok(AddReply::Unsure(
-                format!("add answered {} — not resending", st)
-                    .trim()
-                    .to_string(),
-            ));
-        }
-        if st.to_uppercase().contains("FAILED") {
-            return Err(AppError::write(format!(
-                "YouTube Music refused the add: {}",
-                st
-            )));
-        }
-        Ok(AddReply::Added)
+        let body = add_batch_body(playlist_id, video_ids);
+        let reply = match self
+            .post(
+                &endpoint("browse/edit_playlist"),
+                self.headers()?,
+                &body,
+                Duration::from_secs(TIMEOUT_SECS),
+            )
+            .await
+        {
+            Ok(x) => x,
+            Err(e) => {
+                if e.kind == ErrKind::Transient || e.kind == ErrKind::Throttle {
+                    let msg = format!("add batch reply lost ({}) — not resending", e.msg);
+                    return Ok(vec![AddReply::Unsure(msg); video_ids.len()]);
+                }
+                return Err(e);
+            }
+        };
+        let one = add_reply_from(&reply)?;
+        Ok(vec![one; video_ids.len()])
     }
 
     async fn read_playlist(&self, playlist_id: &str) -> Result<PlaylistRead> {
@@ -970,6 +964,73 @@ where
         }
     }
     out
+}
+
+fn add_batch_body(playlist_id: &str, video_ids: &[String]) -> Value {
+    let actions: Vec<Value> = video_ids
+        .iter()
+        .map(|id| {
+            json!({
+                "action": "ACTION_ADD_VIDEO",
+                "addedVideoId": id,
+                "dedupeOption": "DEDUPE_OPTION_SKIP",
+            })
+        })
+        .collect();
+    json!({
+        "context": {"client": client()},
+        "playlistId": playlist_id,
+        "actions": actions,
+    })
+}
+
+fn add_reply_from(reply: &HttpReply) -> Result<AddReply> {
+    let status = reply.status;
+    let text = &reply.text;
+    let code = status.as_u16();
+    if code == 429 || code >= 500 {
+        let hint = match reply.retry_after {
+            Some(secs) => format!("Retry-After: {}s", secs),
+            None => format!("HTTP {}", code),
+        };
+        return Ok(AddReply::Unsure(format!(
+            "add answered {} — not resending ({})",
+            hint,
+            text.trim()
+        )));
+    }
+    if !status.is_success() {
+        return Err(with_retry(status_error(code, true), reply.retry_after));
+    }
+    let st = reply_status(text);
+    if st.contains("RATE_LIMIT_EXCEEDED") || st.contains("RESOURCE_EXHAUSTED") {
+        return Ok(AddReply::Unsure(format!(
+            "YouTube asked us to slow down — not resending ({})",
+            st
+        )));
+    }
+    if text.contains("unusual traffic") || text.contains("bot wall") {
+        return Ok(AddReply::Unsure(
+            "YouTube asked us to slow down — not resending (bot wall)".into(),
+        ));
+    }
+    if st.starts_with("STATUS_DUPLICATE") || is_duplicate_reply(text, &st) {
+        return Ok(AddReply::Duplicate);
+    }
+    if st.starts_with("STATUS_UNSURE") {
+        return Ok(AddReply::Unsure(
+            format!("add answered {} — not resending", st)
+                .trim()
+                .to_string(),
+        ));
+    }
+    if st.to_uppercase().contains("FAILED") {
+        return Err(AppError::write(format!(
+            "YouTube Music refused the add: {}",
+            st
+        )));
+    }
+    Ok(AddReply::Added)
 }
 
 fn reply_status(text: &str) -> String {
@@ -1539,4 +1600,44 @@ mod tests {
         assert!(res.iter().all(|r| r.is_ok()));
         assert!(peak.load(Ordering::SeqCst) <= 3);
     }
+    #[test]
+    fn create_body_omits_video_ids_only_when_empty() {
+        let empty = create_request_body("t", Privacy::Private, &[]);
+        assert!(empty.get("videoIds").is_none());
+        assert_eq!(empty["privacyStatus"], "PRIVATE");
+        let ids = vec!["a".to_string(), "a".to_string(), "b".to_string()];
+        let full = create_request_body("t", Privacy::Public, &ids);
+        assert_eq!(full["videoIds"], serde_json::json!(ids), "order and repeats kept");
+    }
+
+    #[test]
+    fn add_batch_body_keeps_action_order_and_dedupe() {
+        let ids = vec!["v1".to_string(), "v2".to_string(), "v1".to_string()];
+        let body = add_batch_body("PL", &ids);
+        let actions = body["actions"].as_array().unwrap();
+        assert_eq!(actions.len(), 3);
+        for (action, id) in actions.iter().zip(ids.iter()) {
+            assert_eq!(action["action"], "ACTION_ADD_VIDEO");
+            assert_eq!(action["addedVideoId"], serde_json::json!(id));
+            assert_eq!(action["dedupeOption"], "DEDUPE_OPTION_SKIP");
+        }
+        assert_eq!(body["playlistId"], "PL");
+    }
+
+    #[test]
+    fn batch_reply_surfaces_ambiguous_and_duplicate_statuses() {
+        let unsure = HttpReply {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            text: String::new(),
+            retry_after: Some(9),
+        };
+        assert!(matches!(add_reply_from(&unsure), Ok(AddReply::Unsure(_))));
+        let dup = HttpReply {
+            status: StatusCode::OK,
+            text: r#"{"status":"STATUS_FAILED","toast":"Song already in the playlist"}"#.into(),
+            retry_after: None,
+        };
+        assert_eq!(add_reply_from(&dup).unwrap(), AddReply::Duplicate);
+    }
+
 }

@@ -9,7 +9,6 @@ use sp2yt::model::*;
 use tokio::sync::Semaphore;
 
 const URL: &str = "https://open.spotify.com/playlist/sp";
-const INLINE: usize = 50;
 
 #[derive(Default)]
 struct YtState {
@@ -112,6 +111,14 @@ impl YtApi for FakeYt {
             }
         }
         Ok(AddReply::Added)
+    }
+
+    async fn add_batch(&self, playlist_id: &str, ids: &[String]) -> Result<Vec<AddReply>> {
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            out.push(self.add_one(playlist_id, id).await?);
+        }
+        Ok(out)
     }
 
     async fn read_playlist(&self, _playlist_id: &str) -> Result<PlaylistRead> {
@@ -274,7 +281,7 @@ async fn second_start_while_running_is_refused_without_duplication_or_panic() {
 
     assert_eq!(yt.create_calls(), 1, "one create, not two competing runs");
     assert_eq!(engine.row_count(), n, "no duplicate rows");
-    assert_eq!(yt.add_log().len(), n - INLINE, "one slice of adds, not two");
+    assert_eq!(yt.add_log().len(), n, "one set of batched adds, not two");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -304,7 +311,7 @@ async fn cancel_flag_stops_further_sends() {
     wait_idle(&engine).await;
 
     assert_eq!(yt.add_count(), 0, "no slice was sent after cancel");
-    let tail = engine.rows_page(INLINE, n - INLINE);
+    let tail = engine.rows_page(0, n);
     assert!(
         tail.iter().all(|r| r.outcome == Outcome::NotSent),
         "every unsent copy is marked not sent"

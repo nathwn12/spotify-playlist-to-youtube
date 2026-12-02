@@ -10,7 +10,7 @@ use crate::model::*;
 
 const CREATE_INLINE_MAX: usize = 50;
 const TRANSFER_SLICE: usize = 100;
-const SEARCH_BATCH: usize = 1;
+const SEARCH_BATCH: usize = 25;
 const SEARCH_WORKERS: usize = 1;
 const SOFT_SEARCH_MAX: usize = 8;
 
@@ -174,6 +174,13 @@ pub fn completion_metric(
     )
 }
 
+/// Additive stage line for the bench harness; existing metric keys are unchanged.
+pub fn stage_metric(spotify_ms: u64, search_ms: u64, rank_ms: u64, add_ms: u64, requests: u64) -> String {
+    format!(
+        "stage set=inst spotify={spotify_ms}ms search={search_ms}ms rank={rank_ms}ms add={add_ms}ms req={requests}"
+    )
+}
+
 /// Named state returned when a start arrives while a transfer is already live.
 pub const ALREADY_RUNNING: &str = "already running";
 
@@ -201,6 +208,32 @@ struct State {
     shard_offset: usize,
 }
 
+struct Progressive<'a> {
+    rec: &'a mut Created,
+    entries: &'a mut Vec<String>,
+    run_id: u64,
+    appended: usize,
+    flushed: bool,
+}
+
+impl<'a> Progressive<'a> {
+    async fn flush(&mut self, engine: &Engine) -> Result<()> {
+        let plan = engine.lock().plan.clone();
+        let limit = plan.len().min(YT_PLAYLIST_CAP);
+        if self.appended >= limit {
+            return Ok(());
+        }
+        let todo: Vec<usize> = (self.appended..limit).collect();
+        self.rec.plan = plan.clone();
+        let _ = engine
+            .send_slices(self.rec, &plan, &todo, self.entries, self.run_id)
+            .await?;
+        self.appended = limit;
+        self.flushed = true;
+        Ok(())
+    }
+}
+
 pub struct Engine {
     store: SharedStore,
     yt: SharedYt,
@@ -218,6 +251,10 @@ pub struct Engine {
     misses: AtomicU64,
     cooldowns: AtomicU64,
     add_ms: AtomicU64,
+    spotify_ms: AtomicU64,
+    search_net_ms: AtomicU64,
+    rank_ms: AtomicU64,
+    requests: AtomicU64,
     metric_run: AtomicU64,
 }
 
@@ -254,6 +291,10 @@ impl Engine {
             misses: AtomicU64::new(0),
             cooldowns: AtomicU64::new(0),
             add_ms: AtomicU64::new(0),
+            spotify_ms: AtomicU64::new(0),
+            search_net_ms: AtomicU64::new(0),
+            rank_ms: AtomicU64::new(0),
+            requests: AtomicU64::new(0),
             metric_run: AtomicU64::new(0),
         });
         let _ = engine.me.set(Arc::downgrade(&engine));
@@ -342,6 +383,10 @@ impl Engine {
             &self.misses,
             &self.cooldowns,
             &self.add_ms,
+            &self.spotify_ms,
+            &self.search_net_ms,
+            &self.rank_ms,
+            &self.requests,
         ] {
             counter.store(0, Ordering::SeqCst);
         }
@@ -413,6 +458,23 @@ impl Engine {
             .unwrap_or_else(|| self.pace.backoff());
         Self::set_cooldown(duration);
         self.paced_sleep(duration, &self.pace.backoffs).await;
+    }
+
+    async fn timed_search(&self, queries: Vec<String>) -> Vec<Result<Vec<Candidate>>> {
+        let t = Instant::now();
+        self.requests.fetch_add(1, Ordering::SeqCst);
+        let out = self.yt.search_batch(queries, SEARCH_WORKERS).await;
+        self.search_net_ms
+            .fetch_add(t.elapsed().as_millis() as u64, Ordering::SeqCst);
+        out
+    }
+
+    fn decide(&self, track: &Track, cands: &[Candidate]) -> Decision {
+        let t = Instant::now();
+        let out = (self.decider)(track, cands);
+        self.rank_ms
+            .fetch_add(t.elapsed().as_nanos() as u64 / 1_000_000, Ordering::SeqCst);
+        out
     }
 
     fn me(&self) -> Result<Arc<Self>> {
@@ -851,7 +913,7 @@ impl Engine {
             self.await_cooldown().await;
             self.paced_sleep(self.pace.search(), &self.pace.search_sleeps)
                 .await;
-            let replies = self.yt.search_batch(chunk.to_vec(), SEARCH_WORKERS).await;
+            let replies = self.timed_search(chunk.to_vec()).await;
             for (k, reply) in replies.into_iter().enumerate() {
                 let Some((slot, track)) = pairs.get(page * SEARCH_BATCH + k) else {
                     continue;
@@ -898,7 +960,15 @@ impl Engine {
         self.lock().rows.clone()
     }
 
-    async fn search(&self, tracks: &[Track]) {
+    async fn search(&self, tracks: &[Track]) -> Result<()> {
+        self.search_inner(tracks, None).await
+    }
+
+    async fn search_inner(
+        &self,
+        tracks: &[Track],
+        mut progressive: Option<&mut Progressive<'_>>,
+    ) -> Result<()> {
         self.phase("search");
         let variants: Vec<Vec<String>> = tracks.iter().map(matching::queries).collect();
         let mut pending: Vec<(usize, usize)> = Vec::new();
@@ -925,7 +995,7 @@ impl Engine {
                     .collect();
                 let query_count = queries.len();
                 let hits_before = crate::youtube::search_cache_hits();
-                let replies = self.yt.search_batch(queries, SEARCH_WORKERS).await;
+                let replies = self.timed_search(queries).await;
                 let hits = crate::youtube::search_cache_hits()
                     .saturating_sub(hits_before)
                     .min(query_count as u64) as usize;
@@ -936,7 +1006,7 @@ impl Engine {
                         Some(Ok(cands)) if cands.is_empty() => {
                             reason = Some(format!("no ytm result for: {}", variants[*row][*stage]));
                         }
-                        Some(Ok(cands)) => match (self.decider)(track, cands) {
+                        Some(Ok(cands)) => match self.decide(track, cands) {
                             Decision::Matched { candidate, .. }
                                 if !candidate.video_id.is_empty() =>
                             {
@@ -988,6 +1058,13 @@ impl Engine {
                     cooldowns,
                     retry_after_applied,
                 ));
+            if let Some(p) = progressive.as_deref_mut() {
+                let have = self.lock().plan.len();
+                if have > p.appended && (!p.flushed || have - p.appended >= TRANSFER_SLICE) {
+                    p.flush(self).await?;
+                    self.phase("search");
+                }
+            }
             }
             pending = next;
         }
@@ -1003,9 +1080,9 @@ impl Engine {
             };
             self.paced_sleep(self.pace.search(), &self.pace.search_sleeps)
                 .await;
-            let replies = self.yt.search_batch(vec![query], SEARCH_WORKERS).await;
+            let replies = self.timed_search(vec![query]).await;
             match replies.first() {
-                Some(Ok(cands)) => match (self.decider)(&tracks[row], cands) {
+                Some(Ok(cands)) => match self.decide(&tracks[row], cands) {
                     Decision::Matched { candidate, .. } if !candidate.video_id.is_empty() => {
                         self.unskip(row);
                         self.accept_match(row, &candidate);
@@ -1022,6 +1099,10 @@ impl Engine {
                 None => self.skip_row(row, "the second search answered no row"),
             }
         }
+        if let Some(p) = progressive.as_deref_mut() {
+            p.flush(self).await?;
+        }
+        Ok(())
     }
 
     async fn send_slices(
@@ -1062,43 +1143,57 @@ impl Engine {
             self.persist(rec)?;
             let mut accepted: HashMap<String, usize> = HashMap::new();
             let mut terminal: Option<AppError> = None;
-            let batch_start = Instant::now();
-            let mut sent = 0usize;
-            for (k, &slot) in chunk.iter().enumerate() {
-                if self.cancel.load(Ordering::SeqCst) {
-                    self.mark_not_sent(
-                        &chunk[k..],
-                        "cancelled — your progress is saved; pick up where you left off",
-                    );
-                    self.mark_not_sent(
-                        &todo[(at + chunk.len())..],
-                        "cancelled — your progress is saved; pick up where you left off",
-                    );
-                    break;
-                }
+            let ids: Vec<String> = chunk.iter().map(|&slot| plan[slot].clone()).collect();
+            for id in &ids {
+                watched.insert(id.clone());
+            }
+            let mut replies: Vec<AddReply> = Vec::new();
+            if self.cancel.load(Ordering::SeqCst) {
+                self.mark_not_sent(
+                    &todo[at..],
+                    "cancelled — your progress is saved; pick up where you left off",
+                );
+            } else {
                 self.await_cooldown().await;
                 self.paced_sleep(self.pace.add(), &self.pace.add_sleeps)
                     .await;
-                let id = plan[slot].clone();
-                watched.insert(id.clone());
-                let owned = plan.iter().filter(|v| **v == id).count() as u32;
-                let add_reply = self.yt.add_one(&rec.playlist_id, &id).await;
-                sent += 1;
-                match add_reply {
-                    Ok(AddReply::Added) => {
-                        self.set_slot(slot, Outcome::Added, "");
-                        *accepted.entry(id).or_default() += 1;
+                self.requests.fetch_add(1, Ordering::SeqCst);
+                let batch_start = Instant::now();
+                match self.yt.add_batch(&rec.playlist_id, &ids).await {
+                    Ok(r) => replies = r,
+                    Err(e) => {
+                        replies = vec![AddReply::Added; ids.len()];
+                        terminal = Some(e);
                     }
-                    Ok(AddReply::Duplicate) => {
+                }
+                let elapsed_ms = batch_start.elapsed().as_millis() as u64;
+                self.add_ms.fetch_add(elapsed_ms, Ordering::SeqCst);
+                self.metric(add_batch_metric(ids.len(), elapsed_ms, false));
+            }
+            replies.resize(
+                ids.len(),
+                AddReply::Unsure("the append batch carried no status".into()),
+            );
+            for (k, (&slot, id)) in chunk.iter().zip(ids.iter()).enumerate() {
+                if terminal.is_some() {
+                    break;
+                }
+                let owned = plan.iter().filter(|v| *v == id).count() as u32;
+                match replies[k].clone() {
+                    AddReply::Added => {
+                        self.set_slot(slot, Outcome::Added, "");
+                        *accepted.entry(id.clone()).or_default() += 1;
+                    }
+                    AddReply::Duplicate => {
                         self.set_slot(
                             slot,
                             Outcome::Duplicate,
                             "already on your YouTube playlist — this copy was skipped",
                         );
-                        self.freeze(rec, &id, owned);
+                        self.freeze(rec, id, owned);
                         self.persist(rec)?;
                     }
-                    Ok(AddReply::Unsure(msg)) => {
+                    AddReply::Unsure(msg) => {
                         if Self::is_throttle(&msg) {
                             self.cool_off(&msg).await;
                             throttle_wait = (throttle_wait * 2).min(Duration::from_millis(20));
@@ -1111,48 +1206,34 @@ impl Engine {
                                 msg
                             ),
                         );
-                        self.freeze(rec, &id, 1);
-                        self.persist(rec)?;
-                    }
-                    Err(e) if Self::verdict(&e) => {
-                        let why = Self::verdict_text(&e);
-                        self.set_error(why.clone());
-                        self.set_slot(slot, Outcome::Refused, why);
-                        self.persist(rec)?;
-                        terminal = Some(e);
-                        break;
-                    }
-                    Err(e) if e.kind == ErrKind::Throttle => {
-                        self.cool_off(&e.msg).await;
-                        throttle_wait = (throttle_wait * 2).min(Duration::from_millis(20));
-                        self.set_slot(
-                            slot,
-                            Outcome::Unverified,
-                            format!(
-                                "YouTube asked us to slow down for this copy — it was left untouched: {}",
-                                e.msg
-                            ),
-                        );
-                        self.freeze(rec, &id, 1);
-                        self.persist(rec)?;
-                    }
-                    Err(e) => {
-                        self.set_slot(
-                            slot,
-                            Outcome::Unverified,
-                            format!(
-                                "YouTube did not answer for this copy — it was left untouched: {}",
-                                e.msg
-                            ),
-                        );
-                        self.freeze(rec, &id, 1);
+                        self.freeze(rec, id, 1);
                         self.persist(rec)?;
                     }
                 }
             }
-            let elapsed_ms = batch_start.elapsed().as_millis() as u64;
-            self.add_ms.fetch_add(elapsed_ms, Ordering::SeqCst);
-            self.metric(add_batch_metric(sent, elapsed_ms, false));
+            if let Some(e) = terminal.clone() {
+                let why = if Self::verdict(&e) {
+                    Self::verdict_text(&e)
+                } else {
+                    format!(
+                        "YouTube did not answer for this copy — it was left untouched: {}",
+                        e.msg
+                    )
+                };
+                if Self::verdict(&e) {
+                    self.set_error(why.clone());
+                }
+                for &slot in chunk {
+                    if Self::verdict(&e) {
+                        self.set_slot(slot, Outcome::Refused, why.clone());
+                    } else {
+                        self.set_slot(slot, Outcome::Unverified, why.clone());
+                        let id = plan[slot].clone();
+                        self.freeze(rec, &id, 1);
+                    }
+                }
+                self.persist(rec)?;
+            }
             self.publish(&add_phase, None);
             if let Some(e) = terminal {
                 self.mark_not_sent(
@@ -1203,7 +1284,12 @@ impl Engine {
                 for (id, n) in &accepted {
                     let want = before.get(id).copied().unwrap_or(0) + n;
                     if after.get(id).copied().unwrap_or(0) < want {
-                        self.freeze(rec, id, (*n) as u32);
+                        let gained = after
+                            .get(id)
+                            .copied()
+                            .unwrap_or(0)
+                            .saturating_sub(before.get(id).copied().unwrap_or(0));
+                        self.freeze(rec, id, (*n).saturating_sub(gained) as u32);
                         for &slot in chunk {
                             if plan[slot] == *id
                                 && matches!(self.slot_outcome(slot), Some(Outcome::Added))
@@ -1623,11 +1709,192 @@ impl Engine {
             self.add_ms.load(Ordering::SeqCst),
             &pace,
         ));
+        self.metric(stage_metric(
+            self.spotify_ms.load(Ordering::SeqCst),
+            self.search_net_ms.load(Ordering::SeqCst),
+            self.rank_ms.load(Ordering::SeqCst),
+            self.add_ms.load(Ordering::SeqCst),
+            self.requests.load(Ordering::SeqCst),
+        ));
+    }
+
+    async fn create_first_run(
+        &self,
+        spotify_id: &str,
+        title: &str,
+        privacy: Privacy,
+        cover: Option<&str>,
+        tracks: &[Track],
+        run_id: u64,
+    ) -> Result<()> {
+        self.phase("create");
+        let mut rec = Created {
+            spotify_id: spotify_id.to_string(),
+            playlist_id: String::new(),
+            url: String::new(),
+            title: title.to_string(),
+            plan: Vec::new(),
+            unknown: Vec::new(),
+            floor: 0,
+            complete: false,
+            created_at: now(),
+        };
+        self.persist(&rec)?;
+        self.requests.fetch_add(1, Ordering::SeqCst);
+        let reply = self.yt.create_playlist(title, privacy, &[]).await.map_err(|e| {
+            if Self::verdict(&e) {
+                AppError::new(ErrKind::Write, Self::verdict_text(&e))
+            } else {
+                AppError::new(
+                    ErrKind::Unknown,
+                    format!(
+                        "the create reply was lost ({}), so no second playlist was made — check your library by hand",
+                        e.msg
+                    ),
+                )
+            }
+        })?;
+        if reply.playlist_id.is_empty() {
+            return Err(AppError::write(
+                "the create reply carried no playlist id, so no second playlist was made — check your library by hand",
+            ));
+        }
+        rec.playlist_id = reply.playlist_id;
+        rec.url = if reply.url.is_empty() {
+            format!(
+                "https://music.youtube.com/playlist?list={}",
+                rec.playlist_id
+            )
+        } else {
+            reply.url
+        };
+        rec.title = if reply.title.is_empty() {
+            title.to_string()
+        } else {
+            reply.title
+        };
+        self.persist(&rec)?;
+        {
+            let mut st = self.lock();
+            st.view.playlist_id = rec.playlist_id.clone();
+            st.view.playlist_url = rec.url.clone();
+            st.view.title = rec.title.clone();
+        }
+        if let Some(url) = cover {
+            let outcome = self.yt.set_cover(&rec.playlist_id, url).await;
+            self.metric(cover_metric(&outcome));
+        }
+        {
+            let mut st = self.lock();
+            st.rows = tracks
+                .iter()
+                .enumerate()
+                .map(|(index, track)| Row {
+                    index,
+                    track: track.clone(),
+                    outcome: Outcome::Pending,
+                    video_id: None,
+                    reason: String::new(),
+                })
+                .collect();
+            st.row_slot = vec![None; tracks.len()];
+            st.plan.clear();
+            st.counts = Counts::default();
+            st.view.total = tracks.len();
+            st.version += 1;
+        }
+        let mut entries: Vec<String> = Vec::new();
+        {
+            let mut progressive = Progressive {
+                rec: &mut rec,
+                entries: &mut entries,
+                run_id,
+                appended: 0,
+                flushed: false,
+            };
+            self.search_inner(tracks, Some(&mut progressive)).await?;
+        }
+        let plan = self.lock().plan.clone();
+        rec.plan = plan[..YT_PLAYLIST_CAP.min(plan.len())].to_vec();
+        self.lock().spotify_ids.push(spotify_id.to_string());
+        let count = plan.len().div_ceil(YT_PLAYLIST_CAP);
+        if count > 1 {
+            rec.title = format!("{} 1/{}", title, count);
+            self.lock().view.title = rec.title.clone();
+            self.persist(&rec)?;
+        }
+        let saved_row_slot = self.lock().row_slot.clone();
+        let mut links: Vec<String> = Vec::new();
+        for i in 1..count {
+            let start = i * YT_PLAYLIST_CAP;
+            let end = (start + YT_PLAYLIST_CAP).min(plan.len());
+            let key = format!("{}#shard{}", spotify_id, i);
+            let shard_title = format!("{} {}/{}", title, i + 1, count);
+            self.lock().spotify_ids.push(key.clone());
+            {
+                let mut st = self.lock();
+                st.plan = plan[start..end].to_vec();
+                st.shard_offset = start;
+                for slot in 0..(end - start) {
+                    st.row_slot[slot] = Some(start + slot);
+                }
+            }
+            self.create_and_send(
+                &key,
+                &shard_title,
+                privacy,
+                None,
+                &plan[start..end],
+                run_id,
+            )
+            .await?;
+            if let Some(shard) = self.store.created_load(&key) {
+                links.push(format!("{} — {}", shard.title, shard.url));
+            }
+        }
+        {
+            let primary_end = YT_PLAYLIST_CAP.min(plan.len());
+            let mut st = self.lock();
+            st.plan = plan[..primary_end].to_vec();
+            st.shard_offset = 0;
+            st.row_slot = saved_row_slot;
+        }
+        self.phase("checking what YouTube saved");
+        self.paced_read().await;
+        self.requests.fetch_add(1, Ordering::SeqCst);
+        let (again, again_complete) = match self.yt.read_playlist(&rec.playlist_id).await {
+            Ok(r) => (r.entries, r.complete),
+            Err(_) => (Vec::new(), false),
+        };
+        rec.floor = rec.floor.max(again.len());
+        let settled = if again_complete {
+            self.reconcile(&mut rec, &plan, &again).await
+        } else {
+            HashSet::new()
+        };
+        self.finalize(&mut rec, &again, again_complete, false, &settled)?;
+        if count > 1 {
+            links.insert(0, format!("{} — {}", rec.title, rec.url));
+            let mut st = self.lock();
+            st.view.summary = format!(
+                "Saved {} songs across {} playlists: {} · {}",
+                plan.len(),
+                count,
+                links.join("; "),
+                st.view.summary
+            );
+            st.version += 1;
+        }
+        Ok(())
     }
 
     async fn run_inner(&self, req: &Request, run_id: u64) -> Result<()> {
         self.phase("spotify");
+        let spotify_start = Instant::now();
+        self.requests.fetch_add(1, Ordering::SeqCst);
         let playlist = self.spotify.fetch_playlist(&req.url).await?;
+        self.spotify_ms
+            .fetch_add(spotify_start.elapsed().as_millis() as u64, Ordering::SeqCst);
         if playlist.tracks.is_empty() {
             return Err(AppError::user(
                 "this Spotify playlist is empty — nothing was created or sent",
@@ -1684,14 +1951,23 @@ impl Engine {
             };
             st.version += 1;
         }
-        let _ = self.search_rows(&playlist.tracks).await;
-        let plan = self.lock().plan.clone();
-        if plan.is_empty() {
-            return Err(AppError::unknown("no videoIds to send — no row met the match evidence bar, so no playlist was created"));
-        }
         if self.unreadable(&spotify_id) {
             return Err(AppError::unknown("a record for this playlist could not be read — nothing was created or changed; keep the record and check the playlist by hand"));
         }
+        if self.store.created_load(&spotify_id).is_none() {
+            return self
+                .create_first_run(
+                    &spotify_id,
+                    &title,
+                    req.privacy,
+                    playlist.cover.as_deref(),
+                    &playlist.tracks,
+                    run_id,
+                )
+                .await;
+        }
+        let _ = self.search_rows(&playlist.tracks).await;
+        let plan = self.lock().plan.clone();
         let preserved = self
             .store
             .created_load(&spotify_id)
@@ -1723,18 +1999,10 @@ impl Engine {
                 .map(|i| {
                     let start = i * YT_PLAYLIST_CAP;
                     (
-                        if count == 1 {
-                            spotify_id.clone()
-                        } else {
-                            format!("{}#shard{}", spotify_id, i + 1)
-                        },
+                        format!("{}#shard{}", spotify_id, i + 1),
                         start,
                         (start + YT_PLAYLIST_CAP).min(plan.len()),
-                        if count == 1 {
-                            title.clone()
-                        } else {
-                            format!("{} {}/{}", title, i + 1, count)
-                        },
+                        format!("{} {}/{}", title, i + 1, count),
                         start,
                     )
                 })
@@ -1774,11 +2042,7 @@ impl Engine {
                         key,
                         &shard_title,
                         req.privacy,
-                        if start == 0 {
-                            playlist.cover.as_deref()
-                        } else {
-                            None
-                        },
+                        None,
                         part,
                         run_id,
                     )
@@ -1997,6 +2261,17 @@ mod tests {
                 .collect()
         }
 
+        fn apply_add(&self, video_id: &str) -> Result<AddReply> {
+            let mut st = self.state.lock().unwrap();
+            st.add_calls += 1;
+            st.add_log.push(video_id.to_string());
+            let reply = st.replies.pop_front().unwrap_or(AddReply::Added);
+            if reply == AddReply::Added {
+                st.entries.push(video_id.to_string());
+            }
+            Ok(reply)
+        }
+
         fn read(&self) -> PlaylistRead {
             let mut st = self.state.lock().unwrap();
             st.read_calls += 1;
@@ -2069,14 +2344,15 @@ mod tests {
         }
 
         async fn add_one(&self, _playlist_id: &str, video_id: &str) -> Result<AddReply> {
-            let mut st = self.state.lock().unwrap();
-            st.add_calls += 1;
-            st.add_log.push(video_id.to_string());
-            let reply = st.replies.pop_front().unwrap_or(AddReply::Added);
-            if reply == AddReply::Added {
-                st.entries.push(video_id.to_string());
+            self.apply_add(video_id)
+        }
+
+        async fn add_batch(&self, _playlist_id: &str, ids: &[String]) -> Result<Vec<AddReply>> {
+            let mut out = Vec::with_capacity(ids.len());
+            for id in ids {
+                out.push(self.apply_add(id)?);
             }
-            Ok(reply)
+            Ok(out)
         }
 
         async fn read_playlist(&self, _playlist_id: &str) -> Result<PlaylistRead> {
@@ -2369,7 +2645,7 @@ mod tests {
         start(&e);
         wait_idle(&e).await;
         let first = yt.adds();
-        assert_eq!(first.len(), 10, "an unproven copy does not stop the run");
+        assert_eq!(first.len(), 60, "an unproven copy does not stop the run");
         assert_eq!(e.snapshot().counts.unverified, 1);
         assert_eq!(e.snapshot().counts.not_sent, 0);
         let rec = store.created_load("sp").unwrap();
@@ -2408,7 +2684,7 @@ mod tests {
         assert_eq!(e.snapshot().counts.duplicate, 1);
         assert_eq!(e.snapshot().counts.added, 59);
         assert_eq!(e.snapshot().counts.not_sent, 0);
-        let rows = e.rows_page(50, 2);
+        let rows = e.rows_page(0, 2);
         assert_eq!(rows[0].outcome, Outcome::Duplicate);
         assert_eq!(rows[1].outcome, Outcome::Added);
         let rec = store.created_load("sp").unwrap();
@@ -2428,7 +2704,7 @@ mod tests {
         wait_idle(&e).await;
         assert_eq!(
             yt.add_count(),
-            120,
+            170,
             "a short read does not stop the next slice"
         );
         assert_eq!(e.snapshot().counts.not_sent, 0);
@@ -2457,7 +2733,7 @@ mod tests {
         wait_idle(&e).await;
         let all = yt.adds();
         let second = &all[first.len()..];
-        assert_eq!(second.len(), 4, "copies proved present are not added again");
+        assert_eq!(second.len(), 5, "copies proved present are not added again");
         assert!(
             !second.contains(&first[0]),
             "the frozen id is never re-sent"
@@ -2474,7 +2750,7 @@ mod tests {
         let e = engine(store.clone(), yt.clone(), pl);
         start(&e);
         wait_idle(&e).await;
-        assert_eq!(yt.add_count(), 70);
+        assert_eq!(yt.add_count(), 120);
         assert_eq!(e.snapshot().counts.not_sent, 0);
         assert!(
             e.snapshot().counts.unverified >= 1,
@@ -2485,10 +2761,10 @@ mod tests {
         let yt2 = FakeYt::with(true);
         let store2 = Arc::new(FakeStore::default());
         let e2 = engine(store2.clone(), yt2.clone(), playlist(60));
-        yt2.set_reads(vec![true, false]);
+        yt2.set_reads(vec![true, true, false]);
         start(&e2);
         wait_idle(&e2).await;
-        assert_eq!(yt2.add_count(), 10, "all copies were added");
+        assert_eq!(yt2.add_count(), 60, "all copies were added");
         assert!(
             !store2.created_load("sp").unwrap().complete,
             "a short final read cannot prove complete"
@@ -2642,8 +2918,8 @@ mod tests {
             .collect();
         assert_eq!(
             pages.len(),
-            2,
-            "one file line per search page: {captured:?}"
+            1,
+            "one file line per batched search page: {captured:?}"
         );
         assert_eq!(
             batches.len(),
@@ -2654,12 +2930,12 @@ mod tests {
         assert!(
             pages
                 .iter()
-                .all(|line| line.contains("q=1 ") && line.contains(" hit=0 miss=1 cd=0 r=0")),
+                .all(|line| line.contains("q=2 ") && line.contains(" hit=0 miss=2 cd=0 r=0")),
             "page lines carry the counters: {pages:?}"
         );
         assert!(
-            batches[0].contains("n=2 ") && batches[0].contains(" inline=1"),
-            "inline add batch: {}",
+            batches[0].contains("n=2 ") && batches[0].contains(" inline=0"),
+            "create-first append batch: {}",
             batches[0]
         );
         assert!(

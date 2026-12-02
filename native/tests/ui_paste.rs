@@ -143,6 +143,14 @@ impl YtApi for FakeYt {
     async fn add_one(&self, _playlist: &str, _video: &str) -> Result<AddReply> {
         Ok(AddReply::Added)
     }
+    async fn add_batch(&self, playlist_id: &str, ids: &[String]) -> Result<Vec<AddReply>> {
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            out.push(self.add_one(playlist_id, id).await?);
+        }
+        Ok(out)
+    }
+
     async fn read_playlist(&self, _playlist: &str) -> Result<PlaylistRead> {
         Ok(PlaylistRead::default())
     }
