@@ -33,8 +33,12 @@ with the identical environment keys and values printed in the JSON result (env_k
 command.env). The scratch root is always:
   ${TEMP_ROOT}
 No Spotify or YouTube Music request is ever made. --live is refused: BUILD owns live proof.
-A ratio is reported only when fixtures, inputs, pacing, request counts, trial counts and
-quality parity match on both sides; otherwise ratio is null and honest is false.
+A ratio is reported only when workload and correctness invariants match on both sides:
+the same fixtures, inputs and condition, equal trial counts, stable per-side results,
+and identical complete quality parity with all four stage timings and wall_s present.
+Request counts and pacing are measured outcomes, not dishonesty: batched appends and
+bounded concurrency may legitimately change them. Both sides are always reported;
+differences go to disclosed_differences and request_counts_changed / pacing_changed.
 Stage lines the test output must emit to be measurable:
   bench fixture <hex>        bench inputs <hex>       bench pacing concurrency=1 delay_ms=0 retries=0
   bench stage spotify_read|search|local_rank|add <seconds>s
@@ -54,6 +58,10 @@ function fail(message) { process.stderr.write(message + '\n'); process.exit(2); 
 
 function evaluate(baseline, candidate, opts) {
   const reasons = [];
+  const disclosed_differences = [];
+  if (opts.baseline_condition !== opts.candidate_condition) {
+    reasons.push(`condition differs: baseline ${opts.baseline_condition} vs candidate ${opts.candidate_condition}`);
+  }
   if (opts.baseline_path === opts.candidate_path) {
     reasons.push('comparison refused: baseline_path equals candidate_path');
   }
@@ -66,7 +74,6 @@ function evaluate(baseline, candidate, opts) {
   for (const [label, key, word] of [
     ['fixtures', 'fixture_digest', 'fixtures'],
     ['inputs', 'inputs_digest', 'inputs'],
-    ['pacing', 'pacing_digest', 'pacing'],
   ]) {
     const b = uniq(baseline.records.map((r) => r[key]));
     const c = uniq(candidate.records.map((r) => r[key]));
@@ -76,12 +83,17 @@ function evaluate(baseline, candidate, opts) {
       reasons.push(`${word} differ: baseline ${b[0]} vs candidate ${c[0]}`);
     }
   }
-  const requestJson = (side) => digest(side.records[0]?.requests ?? {});
-  if (uniq(baseline.records.map((r) => digest(r.requests))).length !== 1 ||
-      uniq(candidate.records.map((r) => digest(r.requests))).length !== 1) {
-    reasons.push('pacing differs: request counts are unstable within a side');
-  } else if (requestJson(baseline) !== requestJson(candidate)) {
-    reasons.push('pacing differs: request counts differ between baseline and candidate');
+  const baselineRequests = baseline.records[0]?.requests ?? null;
+  const candidateRequests = candidate.records[0]?.requests ?? null;
+  const request_counts_changed = digest(baselineRequests) !== digest(candidateRequests);
+  if (request_counts_changed) {
+    disclosed_differences.push(`request counts differ: baseline ${digest(baselineRequests)} vs candidate ${digest(candidateRequests)}`);
+  }
+  const baselinePacing = baseline.records[0]?.pacing_digest ?? null;
+  const candidatePacing = candidate.records[0]?.pacing_digest ?? null;
+  const pacing_changed = baselinePacing !== candidatePacing;
+  if (pacing_changed) {
+    disclosed_differences.push(`pacing differs: baseline ${baselinePacing} vs candidate ${candidatePacing}`);
   }
   const ids = (side) => uniq(side.records.map((r) => digest(r.identity)));
   if (ids(baseline).length !== 1 || ids(candidate).length !== 1 || ids(baseline)[0] !== ids(candidate)[0]) {
@@ -119,7 +131,7 @@ function evaluate(baseline, candidate, opts) {
     baseline_path: opts.baseline_path,
     candidate_path: opts.candidate_path,
     trials: opts.trials,
-    condition: opts.condition,
+    condition: opts.condition ?? opts.baseline_condition,
     per_stage_medians: { baseline: baselineStage, candidate: candidateStage },
     request_counts: {
       baseline: baseline.records[0]?.requests ?? null,
@@ -136,9 +148,13 @@ function evaluate(baseline, candidate, opts) {
     ratio: honest && candidateMedian > 0 ? round(baselineMedian / candidateMedian) : null,
     honest,
     reasons,
+    disclosed_differences,
+    request_counts_changed,
+    pacing_changed,
     fixtures_digest: baseline.records[0]?.fixture_digest ?? null,
     inputs_digest: baseline.records[0]?.inputs_digest ?? null,
-    pacing_digest: baseline.records[0]?.pacing_digest ?? null,
+    pacing_digest: baselinePacing,
+    pacing_digests: { baseline: baselinePacing, candidate: candidatePacing },
   };
 }
 
@@ -174,13 +190,15 @@ function selfTest() {
     candidate_path: '<synthetic>/candidate-checkout',
     trials: 3,
     condition: 'cold',
+    baseline_condition: 'cold',
+    candidate_condition: 'cold',
   };
   const result = evaluate(baseline, candidate, opts);
   const mutate = (change) => {
     const c = JSON.parse(JSON.stringify(candidate));
     change(c);
     const r = evaluate(baseline, c, opts);
-    return { honest: r.honest, ratio: r.ratio, reasons: r.reasons };
+    return { honest: r.honest, ratio: r.ratio, reasons: r.reasons, disclosed_differences: r.disclosed_differences ?? null };
   };
   const honesty_probes = [
     {
@@ -188,8 +206,12 @@ function selfTest() {
       ...mutate((c) => { c.records.forEach((r) => { r.inputs_digest = digest({ rows: 25, order: 'shuffled', rate_limit_ms: 0 }); }); }),
     },
     {
-      case: 'pacing differs',
+      case: 'pacing differs (disclosed)',
       ...mutate((c) => { c.records.forEach((r) => { r.pacing_digest = digest({ concurrency: 4, delay_ms: 0, retries: 0 }); r.requests.retry = 3; }); }),
+    },
+    {
+      case: 'request counts differ only',
+      ...mutate((c) => { c.records.forEach((r) => { r.requests = { spotify_read: 25, search: 25, add: 1, retry: 0 }; }); }),
     },
     {
       case: 'fixtures differ',
@@ -347,6 +369,8 @@ function runReal(opts) {
         candidate_path: path.resolve(opts.candidate),
         trials,
         condition: opts.condition,
+        baseline_condition: opts.condition,
+        candidate_condition: opts.condition,
       },
     );
     removeLink(active);
