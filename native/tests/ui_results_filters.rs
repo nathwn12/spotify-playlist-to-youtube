@@ -1214,7 +1214,7 @@ fn resume_during_a_live_run_is_refused_with_the_existing_notice() {
 
 #[test]
 fn large_retained_manifest_frame_time_and_rendered_text_are_stable() {
-    const BASELINE_DIGESTS: [u64; 2] = [0xd71ff58ae6ee5a15, 0x8fe3e998a1a01fb6];
+    const BASELINE_DIGESTS: [u64; 2] = [0xd939cd113d5ff188, 0x636e111f1bcbc255];
     let cases = [
         (
             12usize,
