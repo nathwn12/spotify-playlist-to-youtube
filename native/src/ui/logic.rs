@@ -1,5 +1,5 @@
 use std::ops::Range;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use eframe::egui::{Color32, Key, Modifiers};
 use serde::{Deserialize, Serialize};
@@ -103,6 +103,30 @@ pub fn state_label(view: &RunView, checking_cookie: bool) -> String {
         return view.summary.clone();
     }
     "idle".to_owned()
+}
+
+/// The destination a run created, shown as soon as the engine publishes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Destination {
+    pub label: String,
+    pub link: String,
+}
+
+pub fn destination(view: &RunView) -> Destination {
+    let value = if !view.playlist_url.trim().is_empty() {
+        view.playlist_url.trim()
+    } else {
+        view.playlist_id.trim()
+    };
+    let link = if value.starts_with("http://") || value.starts_with("https://") {
+        value.to_owned()
+    } else {
+        String::new()
+    };
+    Destination {
+        label: value.to_owned(),
+        link,
+    }
 }
 
 pub fn group_digits(n: usize) -> String {
@@ -584,6 +608,57 @@ pub fn live_phase(view: &RunView) -> String {
         "transferring".to_owned()
     } else {
         "finished".to_owned()
+    }
+}
+
+pub fn retained_status_label(status: QueueStatus) -> &'static str {
+    match status {
+        QueueStatus::Done => "done",
+        QueueStatus::Attention => "needs attention",
+        QueueStatus::Failed => "failed",
+        QueueStatus::Cancelled => "cancelled",
+        QueueStatus::Interrupted => "interrupted",
+        QueueStatus::Queued => "queued",
+        QueueStatus::Reading => "reading",
+        QueueStatus::Searching => "searching",
+        QueueStatus::Adding => "adding",
+    }
+}
+
+pub fn filter_counts_of(rows: &[Row]) -> (usize, usize, usize) {
+    let added = rows
+        .iter()
+        .filter(|row| row.outcome == Outcome::Added)
+        .count();
+    let skipped = rows
+        .iter()
+        .filter(|row| row.outcome == Outcome::Skipped)
+        .count();
+    let attention = rows
+        .iter()
+        .filter(|row| {
+            matches!(
+                row.outcome,
+                Outcome::Refused | Outcome::NotSent | Outcome::Unverified
+            )
+        })
+        .count();
+    (added, skipped, attention)
+}
+
+pub fn elapsed_label(elapsed: Duration) -> String {
+    let seconds = elapsed.as_secs();
+    if seconds < 60 {
+        format!("{seconds}s")
+    } else if seconds < 3600 {
+        format!("{}m {:02}s", seconds / 60, seconds % 60)
+    } else {
+        format!(
+            "{}h {:02}m {:02}s",
+            seconds / 3600,
+            (seconds / 60) % 60,
+            seconds % 60
+        )
     }
 }
 
@@ -1255,15 +1330,10 @@ pub fn sheet_title(verified: bool) -> &'static str {
     }
 }
 
-pub fn scan_report(watch_folder: &str, found: bool) -> String {
-    let folder = if watch_folder.trim().is_empty() {
-        "no watch folder set"
-    } else {
-        watch_folder.trim()
-    };
-    let searched = format!("looked in Desktop, Downloads and {folder}");
+pub fn scan_report(found: bool) -> String {
+    let searched = "looked in Desktop, Downloads";
     if found {
-        searched
+        searched.to_owned()
     } else {
         format!("{searched}: no cookie export found")
     }
@@ -1292,7 +1362,7 @@ pub const MSG_ALBUM_LINK: &str = "That is an album link — I queue playlists";
 pub const MSG_CLIPBOARD_EMPTY: &str = "Clipboard is empty";
 pub const MSG_CLIPBOARD_NO_TEXT: &str = "Copy a Spotify link or a cookie export";
 pub const MSG_QUEUE_HINT: &str = "Press Ctrl+V anywhere to add a Spotify playlist";
-pub const MSG_LINK_HINT: &str = "Paste a Spotify link, then press Enter";
+pub const MSG_LINK_HINT: &str = "Paste Spotify link";
 pub const MSG_FOOTER_LEGEND: &str = "Ctrl+V adds · Enter commits · Esc closes";
 pub const MSG_SPOTIFY_OFFLINE: &str = "Could not reach Spotify — will retry";
 pub const MSG_COOKIE_GONE: &str = "Cookie file is gone — choose a newer cookie file";
@@ -1419,6 +1489,41 @@ mod tests {
             not_sent: 1,
             unverified: 4,
         }
+    }
+
+    #[test]
+    fn elapsed_label_scales_seconds_minutes_and_hours() {
+        assert_eq!(elapsed_label(Duration::from_secs(0)), "0s");
+        assert_eq!(elapsed_label(Duration::from_secs(59)), "59s");
+        assert_eq!(elapsed_label(Duration::from_secs(60)), "1m 00s");
+        assert_eq!(elapsed_label(Duration::from_secs(3_661)), "1h 01m 01s");
+    }
+
+    #[test]
+    fn result_counts_come_from_rows_not_the_live_view() {
+        let rows = vec![
+            Row {
+                outcome: Outcome::Added,
+                ..Row::default()
+            },
+            Row {
+                outcome: Outcome::Skipped,
+                ..Row::default()
+            },
+            Row {
+                outcome: Outcome::Refused,
+                ..Row::default()
+            },
+            Row {
+                outcome: Outcome::NotSent,
+                ..Row::default()
+            },
+            Row {
+                outcome: Outcome::Unverified,
+                ..Row::default()
+            },
+        ];
+        assert_eq!(filter_counts_of(&rows), (1, 1, 3));
     }
 
     #[test]

@@ -143,6 +143,14 @@ impl YtApi for FakeYt {
     async fn add_one(&self, _playlist: &str, _video: &str) -> Result<AddReply> {
         Ok(AddReply::Added)
     }
+    async fn add_batch(&self, playlist_id: &str, ids: &[String]) -> Result<Vec<AddReply>> {
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            out.push(self.add_one(playlist_id, id).await?);
+        }
+        Ok(out)
+    }
+
     async fn read_playlist(&self, _playlist: &str) -> Result<PlaylistRead> {
         Ok(PlaylistRead::default())
     }
@@ -887,17 +895,10 @@ fn track_links_are_named_instead_of_queued() {
 #[test]
 fn empty_auto_connect_scan_names_what_it_searched() {
     assert_eq!(
-        ui::logic::scan_report("/cookies", false),
-        "looked in Desktop, Downloads and /cookies: no cookie export found"
+        ui::logic::scan_report(false),
+        "looked in Desktop, Downloads: no cookie export found"
     );
-    assert_eq!(
-        ui::logic::scan_report("  ", false),
-        "looked in Desktop, Downloads and no watch folder set: no cookie export found"
-    );
-    assert_eq!(
-        ui::logic::scan_report("/cookies", true),
-        "looked in Desktop, Downloads and /cookies"
-    );
+    assert_eq!(ui::logic::scan_report(true), "looked in Desktop, Downloads");
 }
 
 #[test]
@@ -951,35 +952,35 @@ fn an_older_pasted_cookie_never_replaces_a_working_one() {
 }
 
 #[test]
-fn ctrl_v_lands_in_the_watch_folder_field_and_a_link_still_queues() {
-    let (mut app, _) = make_app();
+fn no_watch_folder_field_but_links_still_queue() {
+    let (mut app, store) = make_app();
     let ctx = egui::Context::default();
     app.test_set_sheet(true);
     draw_with_events(&mut app, &ctx, vec![]);
-    ctx.memory_mut(|memory| memory.request_focus(egui::Id::new("watch-folder")));
 
     let folder = r"C:\Users\nathan\Cookies";
     app.test_set_clipboard(Some(folder.to_owned()));
     draw_with_events(&mut app, &ctx, vec![ctrl_v()]);
-    assert_eq!(
-        app.test_watch_folder(),
-        folder,
-        "the watch folder field did not receive the pasted path"
-    );
     assert_eq!(app.test_queue_len(), 0, "a folder path is not a playlist");
+    assert_eq!(
+        store.settings().watch_folder,
+        None,
+        "no folder was persisted"
+    );
+    assert!(
+        !app.test_rendered_text()
+            .iter()
+            .any(|line| line.contains("Watch folder") || line.contains("optional folder")),
+        "the connect sheet still advertises a watch folder"
+    );
 
-    ctx.memory_mut(|memory| memory.request_focus(egui::Id::new("watch-folder")));
     app.test_set_clipboard(Some(LINK_A.to_owned()));
     draw_with_events(&mut app, &ctx, vec![ctrl_v()]);
+    assert_eq!(app.test_queue_len(), 1, "a link must still queue");
     assert_eq!(
-        app.test_queue_len(),
-        1,
-        "a link must still queue while a text field is focused"
-    );
-    assert_eq!(
-        app.test_watch_folder(),
-        folder,
-        "the link must not overwrite the folder path"
+        store.settings().watch_folder,
+        None,
+        "no folder was persisted by a paste"
     );
 }
 

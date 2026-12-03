@@ -500,16 +500,12 @@ fn dir_source(d: &Path) -> String {
     }
 }
 
-fn disk_dirs(extra: Option<&str>) -> Vec<PathBuf> {
+fn disk_dirs() -> Vec<PathBuf> {
     let home = home_dir();
-    let mut dirs = vec![home.join("Desktop"), home.join("Downloads")];
-    if let Some(e) = extra {
-        let p = PathBuf::from(e);
-        if p.is_dir() {
-            dirs.push(p);
-        }
-    }
-    dirs.into_iter().filter(|p| p.is_dir()).collect()
+    vec![home.join("Desktop"), home.join("Downloads")]
+        .into_iter()
+        .filter(|path| path.is_dir())
+        .collect()
 }
 
 fn scan_dirs(dirs: &[PathBuf]) -> Vec<DetectedCookie> {
@@ -604,7 +600,7 @@ fn scan_dirs(dirs: &[PathBuf]) -> Vec<DetectedCookie> {
 /// Finds plausible Spotify / YouTube Music cookie files on Desktop and Downloads.
 /// Values stay inside the returned records; nothing here writes them to the log.
 pub fn scan_disk_cookies() -> Vec<DetectedCookie> {
-    scan_dirs(&disk_dirs(None))
+    scan_dirs(&disk_dirs())
 }
 
 /// Adopts a file the user picked, through a shared `Store` handle.
@@ -781,6 +777,14 @@ impl SqliteStore {
         Ok(())
     }
 
+    fn clear_watch_folder(&self) -> Result<()> {
+        let mut settings = self.settings();
+        if settings.watch_folder.take().is_some() {
+            self.save_settings(&settings)?;
+        }
+        Ok(())
+    }
+
     fn auto_adopt_in(&self, dirs: &[PathBuf]) -> Vec<String> {
         let mut best: HashMap<String, DetectedCookie> = HashMap::new();
         for c in scan_dirs(dirs) {
@@ -817,11 +821,6 @@ impl SqliteStore {
             }
         }
         refreshed
-    }
-
-    /// Adopts fresh disk cookies. A value the user removed is never brought back here.
-    pub fn auto_adopt(&self) -> Vec<String> {
-        self.auto_adopt_in(&disk_dirs(self.settings().watch_folder.as_deref()))
     }
 }
 
@@ -896,7 +895,7 @@ where
 
 pub fn open() -> Result<Arc<dyn model::Store>> {
     let store = SqliteStore::open_in(&data_dir())?;
-    store.auto_adopt();
+    store.clear_watch_folder()?;
     Ok(store)
 }
 
@@ -1378,6 +1377,19 @@ mod tests {
             .unwrap();
         }
         assert!(s.search_cache_get("hello world").is_none());
+    }
+
+    #[test]
+    fn loading_clears_a_persisted_watch_folder() {
+        let t = Tmp::new("watch-clear");
+        let s = SqliteStore::open_in(t.path()).unwrap();
+        let mut set = Settings::default();
+        set.watch_folder = Some(t.path().join("watch").to_string_lossy().into_owned());
+        s.save_settings(&set).unwrap();
+        s.clear_watch_folder().unwrap();
+        assert_eq!(s.settings().watch_folder, None);
+        let reopened = SqliteStore::open_in(t.path()).unwrap();
+        assert_eq!(reopened.settings().watch_folder, None);
     }
 
     #[test]
