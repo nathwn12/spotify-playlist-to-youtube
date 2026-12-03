@@ -1113,6 +1113,9 @@ impl App {
         self.retained_tally = None;
         self.results.clear();
         self.queue_started = None;
+        self.view = RunView::default();
+        self.run_id = 0;
+        self.chip_counts = [0; 6];
         self.clear_confirm = false;
         self.set_notice("Queue cleared", false);
         self.save_state();
@@ -2360,25 +2363,36 @@ impl App {
                         {
                             self.reset_confirm = true;
                         }
-                    } else if ui
-                        .add_sized(
+                    } else {
+                        let response = ui.add_sized(
                             [296.0, 36.0],
                             Button::new("Confirm: delete queue and stop transfer").frame(false),
-                        )
-                        .clicked()
-                    {
-                        let _ = self.engine.reset();
-                        self.queue_running = false;
-                        self.active_index = None;
-                        self.queue.clear();
-                        self.outcomes.clear();
-                        self.filtered.clear();
-                        self.filtered_source = None;
-                        self.results.clear();
-                        self.queue_started = None;
-                        self.reset_confirm = false;
-                        self.set_notice("Queue and transfer reset", false);
-                        self.save_state();
+                        );
+                        self.region("reset", response.rect);
+                        if response.clicked() {
+                            match self.engine.discard_run() {
+                                Ok(()) => {
+                                    self.queue_running = false;
+                                    self.active_index = None;
+                                    self.queue.clear();
+                                    self.outcomes.clear();
+                                    self.filtered.clear();
+                                    self.filtered_source = None;
+                                    self.results.clear();
+                                    self.queue_started = None;
+                                    self.view = RunView::default();
+                                    self.run_id = 0;
+                                    self.chip_counts = [0; 6];
+                                    self.reset_confirm = false;
+                                    self.set_notice("Queue and transfer reset", false);
+                                    self.save_state();
+                                }
+                                Err(err) => {
+                                    self.set_notice(err.msg, true);
+                                    return;
+                                }
+                            }
+                        }
                     }
                 });
             });

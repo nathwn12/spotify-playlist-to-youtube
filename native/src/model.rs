@@ -346,4 +346,5 @@ pub trait TransferControl: Send + Sync {
     fn row_count(&self) -> usize;
     fn rows_version(&self) -> u64;
     fn reset(&self) -> Result<()>;
+    fn discard_run(&self) -> Result<()> { self.reset() }
 }

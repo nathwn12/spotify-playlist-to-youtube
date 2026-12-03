@@ -2194,6 +2194,37 @@ impl Engine {
         }
         Ok(())
     }
+    fn reset_inner(&self, force: bool) -> Result<()> {
+        let ids = self.lock().spotify_ids.clone();
+        if self.lock().view.live {
+            return Err(AppError::user("stop the running transfer before resetting"));
+        }
+        if ids.iter().any(|id| self.unreadable(id)) {
+            return Err(AppError::unknown("a record for this playlist could not be read — nothing was cleared; keep the record and check the playlist by hand"));
+        }
+        for id in &ids {
+            if let Some(rec) = self.store.created_load(id) {
+                if !force && !rec.unknown.is_empty() {
+                    return Err(AppError::unknown(format!(
+                        "{} unproven writes — confirming discards the resume record; check the playlist by hand",
+                        rec.unknown.len()
+                    )));
+                }
+            }
+        }
+        for id in &ids {
+            self.store.created_clear(id)?;
+        }
+        let mut st = self.lock();
+        st.rows.clear();
+        st.row_slot.clear();
+        st.plan.clear();
+        st.counts = Counts::default();
+        st.view = RunView::default();
+        st.version += 1;
+        Ok(())
+    }
+
     pub fn order_ok(&self) -> bool {
         self.lock().order_ok
     }
@@ -2265,31 +2296,11 @@ impl TransferControl for Engine {
     }
 
     fn reset(&self) -> Result<()> {
-        let ids = self.lock().spotify_ids.clone();
-        if self.lock().view.live {
-            return Err(AppError::user("stop the running transfer before resetting"));
-        }
-        if ids.iter().any(|id| self.unreadable(id)) {
-            return Err(AppError::unknown("a record for this playlist could not be read — nothing was cleared; keep the record and check the playlist by hand"));
-        }
-        for id in &ids {
-            if let Some(rec) = self.store.created_load(id) {
-                if !rec.unknown.is_empty() {
-                    return Err(AppError::unknown("this transfer has unproven writes — do not reset: check the playlist by hand and keep its record"));
-                }
-            }
-        }
-        for id in &ids {
-            self.store.created_clear(id)?;
-        }
-        let mut st = self.lock();
-        st.rows.clear();
-        st.row_slot.clear();
-        st.plan.clear();
-        st.counts = Counts::default();
-        st.view = RunView::default();
-        st.version += 1;
-        Ok(())
+        self.reset_inner(false)
+    }
+
+    fn discard_run(&self) -> Result<()> {
+        self.reset_inner(true)
     }
 }
 
