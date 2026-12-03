@@ -20,3 +20,5 @@ native/target/
 native/target-*/
 native/*.log
 .worktrees/
+.build/
+.nstack/evidence/

@@ -262,6 +262,16 @@ pub trait YtApi: Send + Sync {
         video_ids: &[String],
     ) -> Result<CreateReply>;
     async fn add_one(&self, playlist_id: &str, video_id: &str) -> Result<AddReply>;
+    /// Appends many videos in one request and returns one status per id, in input
+    /// order. A lost or ambiguous batch reply must report Unsure for every id and
+    /// must never be replayed. The default keeps existing implementors' semantics.
+    async fn add_batch(&self, playlist_id: &str, video_ids: &[String]) -> Result<Vec<AddReply>> {
+        let mut out = Vec::with_capacity(video_ids.len());
+        for id in video_ids {
+            out.push(self.add_one(playlist_id, id).await?);
+        }
+        Ok(out)
+    }
     async fn read_playlist(&self, playlist_id: &str) -> Result<PlaylistRead>;
     /// Best-effort: a failure never fails the run.
     async fn set_cover(&self, playlist_id: &str, cover_url: &str) -> Result<()>;
