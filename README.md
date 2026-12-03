@@ -41,6 +41,17 @@ The version cell is `native/Cargo.toml`; released versions are the dated heading
 2. Connect YouTube Music once. The gear opens the connect sheet, which offers a `music.youtube.com_cookies.txt` it finds on your Desktop or in Downloads, takes a file you choose, or takes pasted cookie text. The cookie is checked before it is saved, survives a restart, and a stale export is refused with the one action that fixes it.
 3. Press Transfer. Rows move as each track is matched and added, and the footer counts done against queued.
 
+### First-run cookie export
+
+Writing to YouTube Music needs a cookie from a browser where you are signed in:
+
+1. Sign in to YouTube Music in your browser. sp2yt itself never signs in; it uses the cookie to verify the connection and for authenticated writes.
+2. Use a trusted browser cookie-export extension to export a Netscape `cookies.txt` from that signed-in music.youtube.com session, including the YouTube auth cookies (for example SAPISID). Treat the export like a password: keep it private, and never paste it into an issue, log or message.
+3. Get the export into sp2yt one of these ways:
+   - If your extension can copy it, copy the export to the clipboard. With no cookie saved yet sp2yt adopts it straight away; a changed export may be offered with Use and Dismiss.
+   - Save the export on your Desktop or in Downloads; sp2yt scans a limited set of files there. Valid `.txt` or `.cookies` exports that pass its check are auto-detected; `music.youtube.com_cookies.txt` is just a conventional name.
+   - Use Choose cookie file to pick the `.txt` export yourself.
+
 Queue as many playlists as you like; they transfer one after another. Cancel stops at the next safe boundary and the card becomes resumable, and a run interrupted by closing the app comes back as interrupted rather than done — resume re-attaches to the playlist it already created instead of adding everything twice.
 
 The connect sheet also holds the advanced controls: privacy (Private, Unlisted or Public), the row filters, the audit tail, and Reset.
