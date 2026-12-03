@@ -239,8 +239,14 @@ fn empty_view_renders_no_destination() {
     let mut view = live_view("", 0, 10);
     view.playlist_id.clear();
     let destination = ui::logic::destination(&view);
-    assert!(destination.label.is_empty(), "empty view had a label: {destination:?}");
-    assert!(destination.link.is_empty(), "empty view had a link: {destination:?}");
+    assert!(
+        destination.label.is_empty(),
+        "empty view had a label: {destination:?}"
+    );
+    assert!(
+        destination.link.is_empty(),
+        "empty view had a link: {destination:?}"
+    );
 
     let texts = draw(&mut app_for(view), &egui::Context::default());
     assert!(
@@ -269,7 +275,9 @@ fn mid_run_live_view_shows_destination_and_early_progress() {
     let view = live_view(DEST_URL, 42, 100);
     let texts = draw(&mut app_for(view), &egui::Context::default());
     assert!(
-        texts.iter().any(|text| text.contains(&format!("Destination: {DEST_URL}"))),
+        texts
+            .iter()
+            .any(|text| text.contains(&format!("Destination: {DEST_URL}"))),
         "live destination was not painted: {texts:?}"
     );
     assert!(

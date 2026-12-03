@@ -162,7 +162,10 @@ impl Store for FakeStore {
         self.created.lock().unwrap().get(spotify_id).cloned()
     }
     fn created_save(&self, c: &Created) -> Result<()> {
-        self.created.lock().unwrap().insert(c.spotify_id.clone(), c.clone());
+        self.created
+            .lock()
+            .unwrap()
+            .insert(c.spotify_id.clone(), c.clone());
         Ok(())
     }
     fn created_clear(&self, spotify_id: &str) -> Result<()> {
@@ -252,13 +255,15 @@ fn setup(
     let engine = Engine::new(
         store.clone(),
         yt.clone(),
-        Arc::new(FakeSpotify { playlist: Playlist {
-            id: "sp".into(),
-            name: "Ledger list".into(),
-            cover: None,
-            total: DETECTED,
-            tracks,
-        }}),
+        Arc::new(FakeSpotify {
+            playlist: Playlist {
+                id: "sp".into(),
+                name: "Ledger list".into(),
+                cover: None,
+                total: DETECTED,
+                tracks,
+            },
+        }),
     );
     engine.set_pace(Duration::ZERO, Duration::ZERO, Duration::ZERO);
     (yt, store, engine)
@@ -293,7 +298,11 @@ async fn mixed_twenty_seven_rows_count_only_confirmed_copies() {
     let rec = store.created_load("sp").expect("the record is persisted");
     let expected_plan: Vec<String> = (0..PLANNED).map(planned_id).collect();
     assert_eq!(rec.plan, expected_plan, "one undetected row gets no slot");
-    assert_eq!(ids_in(&rec.plan, REPEAT_ID), 2, "repeat copies stay distinct");
+    assert_eq!(
+        ids_in(&rec.plan, REPEAT_ID),
+        2,
+        "repeat copies stay distinct"
+    );
 
     let entries = yt.entries();
     let expected_entries: Vec<String> = expected_plan
@@ -301,13 +310,39 @@ async fn mixed_twenty_seven_rows_count_only_confirmed_copies() {
         .filter(|id| *id != DUP_ID && *id != UNSURE_ID)
         .cloned()
         .collect();
-    assert_eq!(entries, expected_entries, "the destination holds the confirmed multiset in order");
-    assert_eq!(entries.len(), CONFIRMED, "only accepted copies are in the playlist");
-    assert_eq!(ids_in(&entries, REPEAT_ID), 2, "both copies of the repeat landed");
-    assert_eq!(ids_in(&entries, DUP_ID), 0, "the duplicate was not added again");
-    assert_eq!(ids_in(&entries, UNSURE_ID), 0, "the unproven copy was not added");
-    assert_eq!(yt.add_log(), expected_plan, "each planned copy was sent once");
-    assert_eq!(rec.floor, CONFIRMED, "the floor counts confirmed entries only");
+    assert_eq!(
+        entries, expected_entries,
+        "the destination holds the confirmed multiset in order"
+    );
+    assert_eq!(
+        entries.len(),
+        CONFIRMED,
+        "only accepted copies are in the playlist"
+    );
+    assert_eq!(
+        ids_in(&entries, REPEAT_ID),
+        2,
+        "both copies of the repeat landed"
+    );
+    assert_eq!(
+        ids_in(&entries, DUP_ID),
+        0,
+        "the duplicate was not added again"
+    );
+    assert_eq!(
+        ids_in(&entries, UNSURE_ID),
+        0,
+        "the unproven copy was not added"
+    );
+    assert_eq!(
+        yt.add_log(),
+        expected_plan,
+        "each planned copy was sent once"
+    );
+    assert_eq!(
+        rec.floor, CONFIRMED,
+        "the floor counts confirmed entries only"
+    );
 
     let mut unknown = rec.unknown.clone();
     unknown.sort();
@@ -316,7 +351,10 @@ async fn mixed_twenty_seven_rows_count_only_confirmed_copies() {
         vec![(DUP_ID.to_string(), 1), (UNSURE_ID.to_string(), 1)],
         "the two unconfirmed dispositions are on disk by id"
     );
-    assert!(!rec.complete, "a duplicate and an unproven copy are not complete");
+    assert!(
+        !rec.complete,
+        "a duplicate and an unproven copy are not complete"
+    );
 
     let snap = engine.snapshot();
     assert_eq!(snap.counts.added, CONFIRMED);
@@ -325,20 +363,31 @@ async fn mixed_twenty_seven_rows_count_only_confirmed_copies() {
     assert_eq!(snap.counts.unverified, 1);
     assert_eq!(snap.counts.not_sent, 0);
     assert_eq!(snap.counts.refused, 0);
-    assert_eq!(snap.done, DETECTED, "all detected rows reached a terminal state");
+    assert_eq!(
+        snap.done, DETECTED,
+        "all detected rows reached a terminal state"
+    );
     assert!(
-        snap.summary.contains(&format!("added {CONFIRMED} of {DETECTED}")),
+        snap.summary
+            .contains(&format!("added {CONFIRMED} of {DETECTED}")),
         "the summary reports adds, not terminal rows: {}",
         snap.summary
     );
     assert!(snap.summary.contains("needs a look 2"), "{}", snap.summary);
-    assert!(!snap.summary.contains(&format!("added {DETECTED} of")), "{}", snap.summary);
+    assert!(
+        !snap.summary.contains(&format!("added {DETECTED} of")),
+        "{}",
+        snap.summary
+    );
 
     let rows = engine.rows_page(0, DETECTED);
     assert_eq!(rows.len(), DETECTED);
     for row in &rows {
         assert!(
-            !matches!(row.outcome, Outcome::Pending | Outcome::Searching | Outcome::Matched),
+            !matches!(
+                row.outcome,
+                Outcome::Pending | Outcome::Searching | Outcome::Matched
+            ),
             "row {} is terminal: {:?}",
             row.index,
             row.outcome
@@ -355,8 +404,9 @@ async fn mixed_twenty_seven_rows_count_only_confirmed_copies() {
     assert!(engine.rows_page(26, 1)[0].reason.contains("no ytm result"));
     assert!(rows.iter().any(|r| r.outcome == Outcome::Duplicate
         && r.reason.contains("already on your YouTube playlist")));
-    assert!(rows.iter().any(|r| r.outcome == Outcome::Unverified
-        && r.reason.contains("did not confirm")));
+    assert!(rows
+        .iter()
+        .any(|r| r.outcome == Outcome::Unverified && r.reason.contains("did not confirm")));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -365,18 +415,33 @@ async fn failed_playlist_read_names_the_failure_on_every_unproved_copy() {
     start(&engine);
     wait_idle(&engine).await;
 
-    let rec = store.created_load("sp").expect("the record survives a failed read");
+    let rec = store
+        .created_load("sp")
+        .expect("the record survives a failed read");
     let snap = engine.snapshot();
     assert!(!rec.complete, "a failed read cannot publish completeness");
     assert_eq!(snap.counts.added, 0, "nothing is confirmed without a read");
-    assert_eq!(snap.counts.unverified, CONFIRMED + 1, "all 25 sent copies are unproven");
+    assert_eq!(
+        snap.counts.unverified,
+        CONFIRMED + 1,
+        "all 25 sent copies are unproven"
+    );
     assert_eq!(snap.counts.duplicate, 0, "the last id was never sent");
     assert_eq!(snap.counts.not_sent, 1, "the unsent id is named");
     assert_eq!(snap.counts.skipped, 1);
-    assert_eq!(snap.done, DETECTED, "every row still has a terminal outcome");
-    assert_eq!(yt.add_log().len(), 25, "a failed read stops before the last id is sent");
+    assert_eq!(
+        snap.done, DETECTED,
+        "every row still has a terminal outcome"
+    );
+    assert_eq!(
+        yt.add_log().len(),
+        25,
+        "a failed read stops before the last id is sent"
+    );
     assert!(
-        engine.rows_page(25, 1)[0].reason.contains("playlist read came back short"),
+        engine.rows_page(25, 1)[0]
+            .reason
+            .contains("playlist read came back short"),
         "the unsent row carries the retryable reason"
     );
 
@@ -401,16 +466,27 @@ async fn partial_read_names_the_check_that_could_not_answer() {
     start(&engine);
     wait_idle(&engine).await;
 
-    let rec = store.created_load("sp").expect("the record survives a partial read");
+    let rec = store
+        .created_load("sp")
+        .expect("the record survives a partial read");
     let snap = engine.snapshot();
     assert!(!rec.complete, "a read that stops short cannot be complete");
     assert_eq!(snap.counts.added, CONFIRMED - 2);
     assert_eq!(snap.counts.unverified, 3);
     assert_eq!(snap.done, DETECTED);
-    assert_eq!(snap.counts.not_sent, 1, "the last id is not sent after a partial read");
-    assert_eq!(yt.add_log().len(), 25, "a partial read stops before the last id is sent");
+    assert_eq!(
+        snap.counts.not_sent, 1,
+        "the last id is not sent after a partial read"
+    );
+    assert_eq!(
+        yt.add_log().len(),
+        25,
+        "a partial read stops before the last id is sent"
+    );
     assert!(
-        engine.rows_page(25, 1)[0].reason.contains("playlist read came back short"),
+        engine.rows_page(25, 1)[0]
+            .reason
+            .contains("playlist read came back short"),
         "the unsent row carries the retryable reason"
     );
 
@@ -454,13 +530,20 @@ async fn fatal_create_and_cancel_stay_distinct_from_a_partial_outcome() {
     wait_idle(&engine).await;
     let snap = engine.snapshot();
     let rec = store.created_load("sp").unwrap();
-    assert!(yt.add_count() < PLANNED, "cancel stopped the remaining sends");
+    assert!(
+        yt.add_count() < PLANNED,
+        "cancel stopped the remaining sends"
+    );
     assert!(snap.error.is_none(), "a cancel is not a fatal error");
     assert!(snap.counts.not_sent > 0, "the unsent rows are named");
     assert_eq!(snap.counts.refused, 0, "a cancel is not a refusal");
     assert!(!rec.complete, "a cancel is never complete");
     assert!(
-        snap.counts.added + snap.counts.not_sent + snap.counts.duplicate + snap.counts.unverified + snap.counts.skipped
+        snap.counts.added
+            + snap.counts.not_sent
+            + snap.counts.duplicate
+            + snap.counts.unverified
+            + snap.counts.skipped
             == DETECTED,
         "terminal outcomes partition the detected rows"
     );

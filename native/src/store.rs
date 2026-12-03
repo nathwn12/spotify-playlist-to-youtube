@@ -822,7 +822,6 @@ impl SqliteStore {
         }
         refreshed
     }
-
 }
 
 fn scrub_detail(s: &str) -> String {

@@ -422,7 +422,12 @@ fn text_digest_excluding_wall_clock(texts: &[String]) -> u64 {
         } else {
             text.as_str()
         };
-        for byte in line.as_bytes().iter().copied().chain(std::iter::once(b'\n')) {
+        for byte in line
+            .as_bytes()
+            .iter()
+            .copied()
+            .chain(std::iter::once(b'\n'))
+        {
             hash ^= byte as u64;
             hash = hash.wrapping_mul(0x100000001b3);
         }
@@ -578,8 +583,9 @@ fn each_chip_narrows_the_retained_manifest_to_its_exact_rows() {
     );
 }
 
-
-fn app_for_one_run_with_rows(rows: HashMap<String, Vec<Row>>) -> (ui::App, Arc<FakeEngine>, egui::Context) {
+fn app_for_one_run_with_rows(
+    rows: HashMap<String, Vec<Row>>,
+) -> (ui::App, Arc<FakeEngine>, egui::Context) {
     let runtime = Arc::new(
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -653,7 +659,10 @@ fn elapsed_starts_at_the_accepted_click_and_freezes_at_terminal() {
     sleep(Duration::from_millis(150));
     let running_text = frame(&mut app, &ctx, vec![]);
     let later = app.test_active_elapsed().expect("running elapsed vanished");
-    assert!(later >= started + Duration::from_millis(100), "elapsed did not advance");
+    assert!(
+        later >= started + Duration::from_millis(100),
+        "elapsed did not advance"
+    );
     assert!(
         running_text.iter().any(|line| line.starts_with("Elapsed ")),
         "running elapsed was not displayed: {running_text:?}"
@@ -663,11 +672,17 @@ fn elapsed_starts_at_the_accepted_click_and_freezes_at_terminal() {
     sleep(Duration::from_millis(320));
     frame(&mut app, &ctx, vec![]);
     assert_eq!(app.test_active_index(), None);
-    let frozen = app.test_result_elapsed(0).expect("terminal elapsed was lost");
+    let frozen = app
+        .test_result_elapsed(0)
+        .expect("terminal elapsed was lost");
     assert!(frozen >= later, "terminal elapsed went backwards");
     sleep(Duration::from_millis(150));
     let texts = frame(&mut app, &ctx, vec![]);
-    assert_eq!(app.test_result_elapsed(0), Some(frozen), "frozen elapsed moved");
+    assert_eq!(
+        app.test_result_elapsed(0),
+        Some(frozen),
+        "frozen elapsed moved"
+    );
     assert!(
         texts.iter().any(|line| line.starts_with("Elapsed ")),
         "terminal elapsed was not displayed: {texts:?}"
@@ -686,7 +701,9 @@ fn partial_failure_and_cancel_both_freeze_elapsed() {
     engine.fail("partial failure");
     sleep(Duration::from_millis(320));
     frame(&mut app, &ctx, vec![]);
-    let failed = app.test_result_elapsed(0).expect("failed run elapsed was lost");
+    let failed = app
+        .test_result_elapsed(0)
+        .expect("failed run elapsed was lost");
     assert_eq!(app.test_queue_status(0), ui::logic::QueueStatus::Failed);
     sleep(Duration::from_millis(120));
     frame(&mut app, &ctx, vec![]);
@@ -697,11 +714,10 @@ fn partial_failure_and_cancel_both_freeze_elapsed() {
     let cancel = *app.regions.get("cancel").expect("no Cancel button");
     click(&mut app, &ctx, cancel.center());
     frame(&mut app, &ctx, vec![]);
-    let cancelled = app.test_result_elapsed(0).expect("cancelled elapsed was lost");
-    assert_eq!(
-        app.test_queue_status(0),
-        ui::logic::QueueStatus::Cancelled
-    );
+    let cancelled = app
+        .test_result_elapsed(0)
+        .expect("cancelled elapsed was lost");
+    assert_eq!(app.test_queue_status(0), ui::logic::QueueStatus::Cancelled);
     sleep(Duration::from_millis(120));
     frame(&mut app, &ctx, vec![]);
     assert_eq!(app.test_result_elapsed(0), Some(cancelled));
@@ -728,7 +744,9 @@ fn row_x_removes_only_that_items_results_and_clear_queue_removes_the_rest() {
     assert_eq!(app.test_queue_len(), 1, "row X did not remove the card");
     assert_eq!(app.test_result_keys(), vec!["fixture-1".to_owned()]);
     assert!(
-        result_titles(&texts).iter().any(|title| title.starts_with("Second ")),
+        result_titles(&texts)
+            .iter()
+            .any(|title| title.starts_with("Second ")),
         "the remaining row must still show its retained results: {texts:?}"
     );
 
@@ -736,7 +754,10 @@ fn row_x_removes_only_that_items_results_and_clear_queue_removes_the_rest() {
     click(&mut app, &ctx, clear.center());
     let texts = frame(&mut app, &ctx, vec![]);
     assert_eq!(app.test_queue_len(), 0, "Clear queue left cards behind");
-    assert!(app.test_result_keys().is_empty(), "Clear queue left results behind");
+    assert!(
+        app.test_result_keys().is_empty(),
+        "Clear queue left results behind"
+    );
     assert!(
         result_titles(&texts).is_empty(),
         "cleared results were still painted: {texts:?}"
@@ -748,13 +769,12 @@ fn connect_sheet_has_no_watch_folder_control() {
     let (mut app, _engine, ctx) = app_with_runs();
     let texts = frame(&mut app, &ctx, vec![]);
     assert!(
-        !texts.iter().any(|line| {
-            line.contains("Watch folder") || line.contains("optional folder")
-        }),
+        !texts
+            .iter()
+            .any(|line| { line.contains("Watch folder") || line.contains("optional folder") }),
         "the watch folder control survived: {texts:?}"
     );
 }
-
 
 #[test]
 fn chip_feedback_names_the_filter_and_empty_state_points_back_to_all() {
@@ -763,7 +783,9 @@ fn chip_feedback_names_the_filter_and_empty_state_points_back_to_all() {
     click(&mut app, &ctx, attention);
     let texts = frame(&mut app, &ctx, vec![]);
     assert!(
-        texts.iter().any(|line| line == "showing 2 of 6 · Attention"),
+        texts
+            .iter()
+            .any(|line| line == "showing 2 of 6 · Attention"),
         "the active chip needs a count and a name: {texts:?}"
     );
     assert_eq!(
@@ -797,7 +819,9 @@ fn retained_partial_failed_and_cancelled_runs_never_claim_finished_or_full() {
     let texts = frame(&mut app, &ctx, vec![]);
     assert_eq!(app.test_queue_status(0), ui::logic::QueueStatus::Attention);
     assert!(
-        !texts.iter().any(|line| line.contains("finished") || line.contains("100%")),
+        !texts
+            .iter()
+            .any(|line| line.contains("finished") || line.contains("100%")),
         "a partial run claimed completion: {texts:?}"
     );
     assert!(
@@ -813,7 +837,9 @@ fn retained_partial_failed_and_cancelled_runs_never_claim_finished_or_full() {
     let texts = frame(&mut app, &ctx, vec![]);
     assert_eq!(app.test_queue_status(0), ui::logic::QueueStatus::Failed);
     assert!(
-        !texts.iter().any(|line| line.contains("finished") || line.contains("100%")),
+        !texts
+            .iter()
+            .any(|line| line.contains("finished") || line.contains("100%")),
         "a failed run claimed completion: {texts:?}"
     );
     assert!(
@@ -828,7 +854,9 @@ fn retained_partial_failed_and_cancelled_runs_never_claim_finished_or_full() {
     let texts = frame(&mut app, &ctx, vec![]);
     assert_eq!(app.test_queue_status(0), ui::logic::QueueStatus::Cancelled);
     assert!(
-        !texts.iter().any(|line| line.contains("finished") || line.contains("100%")),
+        !texts
+            .iter()
+            .any(|line| line.contains("finished") || line.contains("100%")),
         "a cancelled run claimed completion: {texts:?}"
     );
     assert!(
@@ -944,7 +972,12 @@ struct RealSpotify;
 #[async_trait]
 impl SpotifyApi for RealSpotify {
     async fn fetch_playlist(&self, _url: &str) -> Result<Playlist> {
-        let titles = ["Real Add One", "Real Add Two", "Real Skipped One", "Real Skipped Two"];
+        let titles = [
+            "Real Add One",
+            "Real Add Two",
+            "Real Skipped One",
+            "Real Skipped Two",
+        ];
         let tracks = titles
             .iter()
             .enumerate()
@@ -1053,10 +1086,22 @@ fn real_engine_rows_flow_through_app_chips_on_one_selected_source() {
         .filter_map(|index| engine.rows_page(index, 1).into_iter().next())
         .map(|row| row.track.title.clone())
         .collect();
-    assert_eq!(frozen.len(), 4, "real engine rows were not frozen: {frozen:?}");
+    assert_eq!(
+        frozen.len(),
+        4,
+        "real engine rows were not frozen: {frozen:?}"
+    );
 
     let cases: [(usize, &[&str]); 6] = [
-        (0, &["Real Add One", "Real Add Two", "Real Skipped One", "Real Skipped Two"]),
+        (
+            0,
+            &[
+                "Real Add One",
+                "Real Add Two",
+                "Real Skipped One",
+                "Real Skipped Two",
+            ],
+        ),
         (1, &["Real Add One", "Real Add Two"]),
         (2, &[]),
         (3, &["Real Skipped One", "Real Skipped Two"]),
@@ -1082,10 +1127,12 @@ fn real_engine_rows_flow_through_app_chips_on_one_selected_source() {
         got.dedup();
         let mut want: Vec<String> = expected.iter().map(|title| (*title).to_owned()).collect();
         want.sort();
-        assert_eq!(got, want, "real-engine chip {chip} showed the wrong rows: {texts:?}");
+        assert_eq!(
+            got, want,
+            "real-engine chip {chip} showed the wrong rows: {texts:?}"
+        );
     }
 }
-
 
 #[test]
 fn chip_counts_come_from_rows_not_engine_count_metrics() {
@@ -1109,7 +1156,9 @@ fn chip_counts_come_from_rows_not_engine_count_metrics() {
         "chip count must follow the rows it displays: {texts:?}"
     );
     assert!(
-        texts.iter().any(|line| line.contains("No rows match Matched")),
+        texts
+            .iter()
+            .any(|line| line.contains("No rows match Matched")),
         "the empty state must be visible: {texts:?}"
     );
     assert!(
@@ -1117,7 +1166,6 @@ fn chip_counts_come_from_rows_not_engine_count_metrics() {
         "an engine metric was shown as a chip count: {texts:?}"
     );
 }
-
 
 #[test]
 fn resume_starts_the_clicked_card_not_the_last_run() {
@@ -1135,7 +1183,10 @@ fn resume_starts_the_clicked_card_not_the_last_run() {
         )],
         "Resume started a different playlist: {starts:?}"
     );
-    assert!(engine.retries().is_empty(), "Resume changed retry_now semantics");
+    assert!(
+        engine.retries().is_empty(),
+        "Resume changed retry_now semantics"
+    );
     assert!(
         app.test_queue_running() && app.test_active_index() == Some(0),
         "the resumed card must be the one active run"
@@ -1155,9 +1206,11 @@ fn resume_during_a_live_run_is_refused_with_the_existing_notice() {
         Some("Cancel the current transfer first"),
         "the live-run refusal text changed"
     );
-    assert!(engine.starts().is_empty(), "a second run was started while live");
+    assert!(
+        engine.starts().is_empty(),
+        "a second run was started while live"
+    );
 }
-
 
 #[test]
 fn large_retained_manifest_frame_time_and_rendered_text_are_stable() {
@@ -1232,8 +1285,7 @@ fn large_retained_manifest_frame_time_and_rendered_text_are_stable() {
         let digest = text_digest_excluding_wall_clock(&texts);
         println!("render N={n}: lines={} digest={digest:#x}", texts.len());
         assert_eq!(
-            digest,
-            BASELINE_DIGESTS[case_index],
+            digest, BASELINE_DIGESTS[case_index],
             "rendered text changed at N={n}"
         );
 

@@ -1963,7 +1963,8 @@ impl App {
                 return;
             };
             let item = self.queue[index].clone();
-            let retained_id = if self.active_index.is_none() && self.results.contains_key(&item.id) {
+            let retained_id = if self.active_index.is_none() && self.results.contains_key(&item.id)
+            {
                 Some(item.id.clone())
             } else {
                 None
@@ -1982,7 +1983,10 @@ impl App {
                     .map(|result| tally_of(&result.rows));
             }
             ui.add_space(8.0);
-            if self.active_index.is_none() && retained_id.is_none() && item.preview_tracks.is_empty() {
+            if self.active_index.is_none()
+                && retained_id.is_none()
+                && item.preview_tracks.is_empty()
+            {
                 ui.add_space(6.0);
                 ui.colored_label(theme::FAINT, "Reading playlist");
                 return;
@@ -2056,10 +2060,7 @@ impl App {
                     let (done, total) = match &retained_id {
                         Some(id) => {
                             let total = self.results.get(id).map_or(0, |result| result.rows.len());
-                            (
-                                self.retained_tally.map_or(0, |tally| tally.landed),
-                                total,
-                            )
+                            (self.retained_tally.map_or(0, |tally| tally.landed), total)
                         }
                         None => (self.view.done, self.view.total),
                     };
@@ -2080,7 +2081,11 @@ impl App {
                         .as_deref()
                         .and_then(|id| self.results.get(id))
                         .map(|result| result.elapsed)
-                        .or_else(|| self.run_started.or(self.queue_started).map(|then| then.elapsed()));
+                        .or_else(|| {
+                            self.run_started
+                                .or(self.queue_started)
+                                .map(|then| then.elapsed())
+                        });
                     if let Some(elapsed) = elapsed {
                         theme::mono(
                             ui,
@@ -2109,9 +2114,9 @@ impl App {
                 ui.allocate_exact_size(egui::vec2(ui.available_width(), 3.0), Sense::hover());
             let pulsing = retained_id.is_none()
                 && self
-                .pulse_since
-                .map(|then| then.elapsed() < Duration::from_millis(180))
-                .unwrap_or(false);
+                    .pulse_since
+                    .map(|then| then.elapsed() < Duration::from_millis(180))
+                    .unwrap_or(false);
             let ink = if pulsing {
                 mix_white(self.accent, 0.35)
             } else {
@@ -2393,11 +2398,12 @@ impl App {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.horizontal(|ui| {
                         if self.queue_running {
-                            let response = ui
-                                .add_sized([180.0, 36.0], Button::new("Cancel").fill(theme::FAILED));
+                            let response = ui.add_sized(
+                                [180.0, 36.0],
+                                Button::new("Cancel").fill(theme::FAILED),
+                            );
                             self.region("cancel", response.rect);
-                            if response.clicked()
-                            {
+                            if response.clicked() {
                                 self.cancel_queue();
                             }
                         } else {

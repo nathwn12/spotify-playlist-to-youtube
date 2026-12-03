@@ -1058,7 +1058,6 @@ fn fatal_error_does_not_claim_a_plain_finish_from_a_stale_record() {
     );
 }
 
-
 #[test]
 fn production_detection_trigger_reaches_the_report() {
     let store: SharedStore = Arc::new(FakeStore::default());

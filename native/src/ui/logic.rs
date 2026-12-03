@@ -636,10 +636,12 @@ pub fn filter_counts_of(rows: &[Row]) -> (usize, usize, usize) {
         .count();
     let attention = rows
         .iter()
-        .filter(|row| matches!(
-            row.outcome,
-            Outcome::Refused | Outcome::NotSent | Outcome::Unverified
-        ))
+        .filter(|row| {
+            matches!(
+                row.outcome,
+                Outcome::Refused | Outcome::NotSent | Outcome::Unverified
+            )
+        })
         .count();
     (added, skipped, attention)
 }

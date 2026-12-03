@@ -160,7 +160,10 @@ impl Store for FakeStore {
         self.0.lock().unwrap().get(spotify_id).cloned()
     }
     fn created_save(&self, c: &Created) -> Result<()> {
-        self.0.lock().unwrap().insert(c.spotify_id.clone(), c.clone());
+        self.0
+            .lock()
+            .unwrap()
+            .insert(c.spotify_id.clone(), c.clone());
         Ok(())
     }
     fn created_clear(&self, _spotify_id: &str) -> Result<()> {
@@ -303,14 +306,29 @@ async fn bench_070_protocol() {
         c.workers.load(Ordering::SeqCst).max(1),
         c.retries.load(Ordering::SeqCst)
     );
-    println!("bench stage spotify_read {}s", secs(c.spotify_ns.load(Ordering::SeqCst)));
-    println!("bench stage search {}s", secs(c.search_ns.load(Ordering::SeqCst)));
+    println!(
+        "bench stage spotify_read {}s",
+        secs(c.spotify_ns.load(Ordering::SeqCst))
+    );
+    println!(
+        "bench stage search {}s",
+        secs(c.search_ns.load(Ordering::SeqCst))
+    );
     println!("bench stage local_rank {}s", secs(rank_ns));
     println!("bench stage add {}s", secs(c.add_ns.load(Ordering::SeqCst)));
-    println!("bench request spotify_read {}", c.spotify.load(Ordering::SeqCst));
+    println!(
+        "bench request spotify_read {}",
+        c.spotify.load(Ordering::SeqCst)
+    );
     println!("bench request search {}", c.searches.load(Ordering::SeqCst));
     println!("bench request add_items {}", c.adds.load(Ordering::SeqCst));
-    println!("bench request add_batch {}", c.batches.load(Ordering::SeqCst));
-    println!("bench request read_playlist {}", c.reads.load(Ordering::SeqCst));
+    println!(
+        "bench request add_batch {}",
+        c.batches.load(Ordering::SeqCst)
+    );
+    println!(
+        "bench request read_playlist {}",
+        c.reads.load(Ordering::SeqCst)
+    );
     println!("bench identity video_id_ordered {ordered}/{N}");
 }

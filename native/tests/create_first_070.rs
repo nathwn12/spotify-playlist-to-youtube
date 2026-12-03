@@ -163,7 +163,10 @@ impl Store for FakeStore {
         self.0.lock().unwrap().get(id).cloned()
     }
     fn created_save(&self, c: &Created) -> Result<()> {
-        self.0.lock().unwrap().insert(c.spotify_id.clone(), c.clone());
+        self.0
+            .lock()
+            .unwrap()
+            .insert(c.spotify_id.clone(), c.clone());
         Ok(())
     }
     fn created_clear(&self, id: &str) -> Result<()> {
@@ -218,7 +221,8 @@ fn setup() -> (Arc<Mutex<State>>, Arc<FakeStore>, Arc<Engine>) {
     let view: Arc<Mutex<Option<Arc<Engine>>>> = Arc::new(Mutex::new(None));
     let view_for_check = view.clone();
     let check: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || {
-        view_for_check.lock()
+        view_for_check
+            .lock()
             .unwrap()
             .as_ref()
             .is_some_and(|e| e.snapshot().playlist_id == "CF070")
@@ -256,13 +260,15 @@ async fn create_then_first_search_then_first_append_then_remaining_searches() {
     let first_search = ev.iter().position(|e| e.starts_with("search:")).unwrap();
     let first_add = ev.iter().position(|e| e.starts_with("add:")).unwrap();
     assert!(first_search < first_add, "search precedes append");
-    let after = ev[first_add + 1..]
-        .iter()
-        .any(|e| e.starts_with("search:"));
+    let after = ev[first_add + 1..].iter().any(|e| e.starts_with("search:"));
     assert!(after, "the remaining searches run after the first append");
     let want: Vec<String> = (0..25).map(|i| format!("v{i:04}")).collect();
     let got = ev[first_add].strip_prefix("add:").unwrap().to_string();
-    assert_eq!(got, want.join(","), "first append ids are exact and ordered");
+    assert_eq!(
+        got,
+        want.join(","),
+        "first append ids are exact and ordered"
+    );
     assert!(
         !ev.iter().any(|e| e.starts_with("add_one:")),
         "appends use the batched method"
@@ -285,7 +291,10 @@ async fn explicit_create_rejection_has_no_second_create_and_no_search() {
     assert_eq!(st.create_calls, 1, "no second or blind create");
     assert_eq!(st.events, vec!["create:0".to_string()]);
     let err = engine.snapshot().error.clone().unwrap_or_default();
-    assert!(err.contains("HTTP 403"), "the verdict text must surface: {err}");
+    assert!(
+        err.contains("HTTP 403"),
+        "the verdict text must surface: {err}"
+    );
     engine.start(URL.into(), None, Privacy::Private).unwrap();
     wait_idle(&engine).await;
     assert_eq!(st.create_calls, 1, "a rejected create is never replayed");
@@ -327,13 +336,20 @@ async fn lost_create_reply_is_an_ambiguous_terminal_state_and_never_replayed() {
     engine.start(URL.into(), None, Privacy::Private).unwrap();
     wait_idle(&engine).await;
     let first_error = engine.snapshot().error.clone().unwrap_or_default();
-    assert!(first_error.contains("reply was lost"), "error was {first_error}");
+    assert!(
+        first_error.contains("reply was lost"),
+        "error was {first_error}"
+    );
     state.lock().unwrap().events.clear();
     engine.start(URL.into(), None, Privacy::Private).unwrap();
     wait_idle(&engine).await;
     let st = state.lock().unwrap();
     assert_eq!(st.create_calls, 1, "a lost create is never replayed");
-    assert_eq!(st.events, Vec::<String>::new(), "no create, search or append after the ambiguity");
+    assert_eq!(
+        st.events,
+        Vec::<String>::new(),
+        "no create, search or append after the ambiguity"
+    );
     assert!(engine.snapshot().error.is_some());
 }
 
@@ -344,7 +360,10 @@ async fn one_global_duplicate_answer_never_skips_the_remaining_ids() {
     engine.start(URL.into(), None, Privacy::Private).unwrap();
     wait_idle(&engine).await;
     let snap = engine.snapshot();
-    assert_eq!(snap.counts.duplicate, 0, "a global duplicate is not many skips");
+    assert_eq!(
+        snap.counts.duplicate, 0,
+        "a global duplicate is not many skips"
+    );
     assert_eq!(snap.counts.skipped, 0);
     let st = state.lock().unwrap();
     let later = st
@@ -354,6 +373,13 @@ async fn one_global_duplicate_answer_never_skips_the_remaining_ids() {
         .nth(1)
         .unwrap();
     let ids: Vec<&str> = later.strip_prefix("add:").unwrap().split(',').collect();
-    assert_eq!(ids.len(), 35, "the later append batch carries the remaining ids");
-    assert_eq!(snap.counts.unverified, 35, "every id needs attention, none was skipped");
+    assert_eq!(
+        ids.len(),
+        35,
+        "the later append batch carries the remaining ids"
+    );
+    assert_eq!(
+        snap.counts.unverified, 35,
+        "every id needs attention, none was skipped"
+    );
 }

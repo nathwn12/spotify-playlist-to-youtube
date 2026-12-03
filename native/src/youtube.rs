@@ -1005,9 +1005,12 @@ fn batch_add_replies(reply: &HttpReply, count: usize) -> Result<Vec<AddReply>> {
     }
     let one = add_reply_from(reply)?;
     Ok(match one {
-        AddReply::Duplicate => vec![AddReply::Unsure(format!(
+        AddReply::Duplicate => vec![
+            AddReply::Unsure(format!(
             "one global duplicate answer for {count} ids - none was treated as skipped or replayed"
-        )); count],
+        ));
+            count
+        ],
         other => vec![other; count],
     })
 }
@@ -1635,7 +1638,11 @@ mod tests {
         assert_eq!(empty["privacyStatus"], "PRIVATE");
         let ids = vec!["a".to_string(), "a".to_string(), "b".to_string()];
         let full = create_request_body("t", Privacy::Public, &ids);
-        assert_eq!(full["videoIds"], serde_json::json!(ids), "order and repeats kept");
+        assert_eq!(
+            full["videoIds"],
+            serde_json::json!(ids),
+            "order and repeats kept"
+        );
     }
 
     #[test]
@@ -1695,5 +1702,4 @@ mod tests {
             vec![AddReply::Added, AddReply::Duplicate, AddReply::Added]
         );
     }
-
 }

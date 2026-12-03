@@ -590,10 +590,7 @@ async fn five_thousand_plan_completes_with_a_throttle() {
     start(&engine);
     wait_idle(&engine).await;
     let elapsed = started.elapsed();
-    println!(
-        "5000-plan run with a throttle: {:?}",
-        elapsed
-    );
+    println!("5000-plan run with a throttle: {:?}", elapsed);
     assert!(
         elapsed < Duration::from_secs(10),
         "5000-plan run took {:?}",
