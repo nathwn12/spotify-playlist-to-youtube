@@ -1,5 +1,5 @@
 use crate::matching::*;
-use crate::model::{Candidate, ErrKind, Track};
+use crate::model::{Candidate, ErrKind, ExplicitEvidence, Track};
 
 fn track(title: &str, artist: &str, ms: u64) -> Track {
     Track {
@@ -26,16 +26,26 @@ fn cand(id: &str, title: &str, artist: &str, dur: Option<u32>) -> Candidate {
         artist: artist.to_string(),
         album: String::new(),
         duration_s: dur,
+        ..Candidate::default()
     }
 }
 
-fn matched(d: Decision) -> (Candidate, f32, &'static str) {
+fn cand_explicit(
+    id: &str,
+    title: &str,
+    artist: &str,
+    dur: Option<u32>,
+    evidence: ExplicitEvidence,
+) -> Candidate {
+    Candidate {
+        explicit: evidence,
+        ..cand(id, title, artist, dur)
+    }
+}
+
+fn matched(d: Decision) -> (Candidate, &'static str) {
     match d {
-        Decision::Matched {
-            candidate,
-            score,
-            label,
-        } => (candidate, score, label),
+        Decision::Matched { candidate, label } => (candidate, label),
         Decision::Skipped { reason, label } => panic!("expected match, got {label}: {reason}"),
     }
 }
@@ -186,6 +196,8 @@ fn version_signatures_and_edition_signatures() {
         assert_eq!(sig.len(), 1, "{}", label);
         assert!(sig.contains(want), "{}", label);
     }
+    assert!(version_sig("Neon (Explicit)").is_empty());
+    assert!(version_sig("Neon (Clean)").is_empty());
     assert!(edition_sig("Night Drive").is_empty());
     assert!(edition_sig("Night Drive (Bonus Collector's Special Reissue)").contains("bonus"));
 }
@@ -279,10 +291,9 @@ fn pick_best_ladder() {
         Some(261),
     )];
     let source = track("夜に駆ける", "YOASOBI", 261000);
-    let (c, s, label) = matched(decide(&source, &ja));
+    let (c, label) = matched(decide(&source, &ja));
     assert_eq!(c.video_id, "JaJaMatch01");
-    assert!(s > 0.70);
-    assert_eq!(label, "title+artist+duration");
+    assert_eq!(label, "youtube-ranked");
 
     let romaji = [cand(
         "JpRomaji001",
@@ -320,7 +331,7 @@ fn pick_best_ladder() {
         &[cand("BestGuess01", "Ultramarine", "YOASOBI", None)],
     ));
     assert!(reason.contains("not identified"));
-    assert!(reason.contains("rank-1 fallback is refused"));
+    assert!(reason.contains("Ultramarine"));
     assert_eq!(label, "cross-script");
 
     let near = [
@@ -366,7 +377,7 @@ fn title_only_is_not_a_match() {
         &track("Hello", "Adele", 295000),
         &[cand("DurOnly0001", "Hello", "Curator", Some(295))],
     ));
-    assert_eq!(label, "low confidence");
+    assert_eq!(label, "title only");
 }
 
 #[test]
@@ -405,7 +416,7 @@ fn wrong_artist_and_wrong_duration_are_refused() {
         cand("WrongArtist4", "Neon", "Another Person", Some(186)),
     ];
     let (_, label) = skipped(decide(&source, &two_wrong));
-    assert_eq!(label, "low confidence");
+    assert_eq!(label, "title only");
     let hello = track("Hello", "Adele", 180000);
     assert_eq!(duration_score(180000, Some(599)), Some(0.0));
     let (_, label) = skipped(decide(
@@ -450,12 +461,17 @@ fn version_and_artist_variants_never_copy() {
         &explicit,
         &[cand("Clean0001", "Neon (Clean)", "Artist", Some(180))],
     ));
-    assert_eq!(label, "version mismatch");
-    let (_, label) = skipped(decide(
-        &source,
-        &[cand("Explicit01", "Neon (Explicit)", "Artist", Some(180))],
-    ));
-    assert_eq!(label, "only versioned");
+    assert_eq!(label, "content rating");
+    assert_eq!(
+        matched(decide(
+            &source,
+            &[cand("Explicit01", "Neon (Explicit)", "Artist", Some(180))]
+        ))
+        .0
+        .video_id,
+        "Explicit01",
+        "an explicit equivalent of a plain source is no longer a version conflict"
+    );
 
     let featuring = track("Neon (feat. Guest A)", "Artist", 180000);
     let (_, label) = skipped(decide(
@@ -478,7 +494,7 @@ fn version_and_artist_variants_never_copy() {
         &[cand("WrongArtist", "Neon", "Someone Else", Some(180))],
     ));
     assert!(reason.contains("no confident match"), "{reason}");
-    assert_eq!(label, "low confidence");
+    assert_eq!(label, "title only");
 }
 
 #[test]
@@ -550,11 +566,642 @@ fn fixture_slice_three_cross_script_cards() {
         );
         let c = cand(video_id, title, subtitle, parse_duration(subtitle));
         assert_eq!(c.duration_s, Some(261));
-        let (got, score, label) = matched(decide(&t, &[c]));
+        let (got, label) = matched(decide(&t, &[c]));
         assert_eq!(got.video_id, video_id);
-        assert!(score > 0.70);
-        assert_eq!(label, "title+artist+duration");
+        assert_eq!(label, "youtube-ranked");
         ids.push(got.video_id);
     }
     assert_eq!(ids, vec!["JpJpMatch01", "JpRomaji001", "RomajiJa001"]);
+}
+
+#[test]
+fn provider_ranked_order_wins_over_edition_preference() {
+    let source = album_track("Neon", "Artist", "Night Drive (Deluxe Edition)", 180000);
+    let cands = [
+        cand("StudioFirst001", "Neon", "Artist", Some(180)),
+        cand(
+            "DeluxeSecond01",
+            "Neon",
+            "Artist • Night Drive (Deluxe Edition)",
+            Some(180),
+        ),
+    ];
+    let (got, _) = matched(decide(&source, &cands));
+    assert_eq!(got.video_id, "StudioFirst001");
+}
+
+#[test]
+fn provider_ranked_blinding_lights_synthetic_official_first() {
+    let source = track("Blinding Lights", "The Weeknd", 200000);
+    let cands = [
+        cand(
+            "SynthOfficialBL01",
+            "Blinding Lights",
+            "The Weeknd • 3:20",
+            Some(200),
+        ),
+        cand("SynthOtherBL001", "Blinding Lights", "The Weeknd", Some(200)),
+    ];
+    let (got, _) = matched(decide(&source, &cands));
+    assert_eq!(got.video_id, "SynthOfficialBL01");
+}
+
+#[test]
+fn provider_ranked_wrong_artist_first_is_not_selected() {
+    let source = track("Neon", "Artist", 180000);
+    let cands = [
+        cand("CoverFirst0001", "Neon", "Someone Else", Some(180)),
+        cand("RightArtist01", "Neon", "Artist", Some(180)),
+    ];
+    let (got, _) = matched(decide(&source, &cands));
+    assert_ne!(got.video_id, "CoverFirst0001");
+    assert_eq!(got.video_id, "RightArtist01");
+
+    let (reason, _) = skipped(decide(
+        &source,
+        &[cand("CoverOnly0001", "Neon (Cover)", "Someone Else", Some(180))],
+    ));
+    assert!(reason.contains("no confident match"), "{reason}");
+}
+
+#[test]
+fn provider_ranked_live_remix_conflict_is_refused() {
+    let source = track("Neon", "Artist", 180000);
+    let conflicting = [
+        cand("LiveFirst0001", "Neon (Live)", "Artist", Some(180)),
+        cand("RemixSecond01", "Neon (Remix)", "Artist", Some(180)),
+    ];
+    let (reason, _) = skipped(decide(&source, &conflicting));
+    assert!(reason.contains("no confident match"), "{reason}");
+
+    let with_studio = [
+        cand("LiveFirst0002", "Neon (Live)", "Artist", Some(180)),
+        cand("StudioSecond1", "Neon", "Artist", Some(180)),
+    ];
+    assert_eq!(matched(decide(&source, &with_studio)).0.video_id, "StudioSecond1");
+}
+
+#[test]
+fn provider_ranked_benign_suffix_not_discarded() {
+    let source = track("Blinding Lights", "The Weeknd", 200000);
+    for (id, title) in [
+        ("SynthAudioBL01", "Blinding Lights (Official Audio)"),
+        ("SynthRemasterBL", "Blinding Lights (Remastered 2011)"),
+    ] {
+        let (got, _) = matched(decide(&source, &[cand(id, title, "The Weeknd", Some(200))]));
+        assert_eq!(got.video_id, id, "{title}");
+    }
+}
+
+#[test]
+fn provider_ranked_missing_artist_or_ambiguity_is_not_confident() {
+    let source = track("Neon", "Artist", 180000);
+    let (reason, _) = skipped(decide(&source, &[cand("NoArtist0001", "Neon", "", Some(180))]));
+    assert!(reason.contains("no confident match"), "{reason}");
+
+    let ambiguous = [
+        cand("AmbNight0001", "Neon Nights", "Artist", Some(190)),
+        cand("AmbDays0001", "Neon Days", "Artist", Some(190)),
+    ];
+    let (reason, _) = skipped(decide(&source, &ambiguous));
+    assert!(reason.contains("no confident match"), "{reason}");
+}
+
+#[test]
+fn provider_ranked_candidate_without_video_id_not_accepted() {
+    let source = track("Neon", "Artist", 180000);
+    let with_id = [
+        cand("", "Neon", "Artist", Some(180)),
+        cand("WithId00001", "Neon", "Artist", Some(180)),
+    ];
+    assert_eq!(matched(decide(&source, &with_id)).0.video_id, "WithId00001");
+
+    let (reason, _) = skipped(decide(&source, &[cand("", "Neon", "Artist", Some(180))]));
+    assert!(reason.contains("no confident match"), "{reason}");
+}
+
+#[test]
+fn provider_ranked_generic_artist_token_is_not_a_credit() {
+    let source = track("Neon", "DJ X", 180000);
+    let cands = [
+        cand("DjY000001", "Neon", "DJ Y", Some(180)),
+        cand("DjX000001", "Neon", "DJ X", Some(180)),
+    ];
+    assert_eq!(matched(decide(&source, &cands)).0.video_id, "DjX000001");
+    let (reason, label) = skipped(decide(
+        &source,
+        &[cand("DjY000002", "Neon", "DJ Y", Some(180))],
+    ));
+    assert!(reason.contains("no confident match"), "{reason}");
+    assert_eq!(label, "title only");
+}
+
+#[test]
+fn provider_ranked_artist_spelling_variant_is_accepted() {
+    let source = track("Blinding Lights", "The Weeknd", 200000);
+    let cands = [cand("Weeknd001", "Blinding Lights", "Weeknd", Some(200))];
+    assert_eq!(matched(decide(&source, &cands)).0.video_id, "Weeknd001");
+    let short = track("Blinding Lights", "Weeknd", 200000);
+    let full = [cand("TheWeeknd01", "Blinding Lights", "The Weeknd", Some(200))];
+    assert_eq!(matched(decide(&short, &full)).0.video_id, "TheWeeknd01");
+}
+
+#[test]
+fn provider_ranked_first_valid_result_wins_after_reorder() {
+    let source = track("Neon", "Artist", 180000);
+    let first = cand("RankedFirst01", "Neon", "Artist", Some(180));
+    let second = cand("RankedSecond1", "Neon", "Artist • 4:21", Some(180));
+    assert_eq!(
+        matched(decide(&source, &[first.clone(), second.clone()])).0.video_id,
+        "RankedFirst01"
+    );
+    assert_eq!(
+        matched(decide(&source, &[second, first])).0.video_id,
+        "RankedSecond1"
+    );
+}
+
+#[test]
+fn provider_ranked_ambiguous_first_result_defers_to_identity() {
+    let source = track("Neon", "Artist", 180000);
+    let cands = [
+        cand("AmbFirst0001", "Neon Nights", "Artist", Some(190)),
+        cand("ExactSecond01", "Neon", "Artist", Some(180)),
+    ];
+    assert_eq!(matched(decide(&source, &cands)).0.video_id, "ExactSecond01");
+}
+
+#[test]
+fn provider_ranked_duration_tiebreak_prefers_closer_recording() {
+    let source = track("Neon", "Artist", 202000);
+    let cands = [
+        cand("LongVideo001", "Neon", "Artist", Some(257)),
+        cand("SongCut00001", "Neon", "Artist", Some(202)),
+    ];
+    assert_eq!(
+        matched(decide(&source, &cands)).0.video_id,
+        "SongCut00001",
+        "provisional 10s / half-delta tie-break, not a same-recording guarantee"
+    );
+    assert_eq!(
+        queries(&source),
+        vec!["Neon Artist", "Neon", "Artist - Neon"],
+        "duration must not add a query"
+    );
+}
+
+#[test]
+fn provider_ranked_duration_tiebreak_lone_long_candidate_still_matches() {
+    let source = track("Neon", "Artist", 202000);
+    let cands = [cand("LongVideo002", "Neon", "Artist", Some(257))];
+    assert_eq!(
+        matched(decide(&source, &cands)).0.video_id,
+        "LongVideo002",
+        "duration never rejects on its own"
+    );
+}
+
+#[test]
+fn provider_ranked_duration_tiebreak_tiny_offset_keeps_provider_order() {
+    let source = track("Neon", "Artist", 202000);
+    let cands = [
+        cand("OffsetFirst01", "Neon", "Artist", Some(203)),
+        cand("ExactSecond02", "Neon", "Artist", Some(202)),
+    ];
+    assert_eq!(
+        matched(decide(&source, &cands)).0.video_id,
+        "OffsetFirst01",
+        "1s is metadata noise, not a reason to churn provider order"
+    );
+}
+
+#[test]
+fn provider_ranked_duration_tiebreak_missing_duration_keeps_provider_order() {
+    let source = track("Neon", "Artist", 202000);
+    let first_missing = [
+        cand("NoDur000001", "Neon", "Artist", None),
+        cand("ExactSecond03", "Neon", "Artist", Some(202)),
+    ];
+    assert_eq!(
+        matched(decide(&source, &first_missing)).0.video_id,
+        "NoDur000001",
+        "absent top duration preserves provider order"
+    );
+    let later_missing = [
+        cand("LongWithDur1", "Neon", "Artist", Some(257)),
+        cand("NoDurLater01", "Neon", "Artist", None),
+    ];
+    assert_eq!(
+        matched(decide(&source, &later_missing)).0.video_id,
+        "LongWithDur1",
+        "a candidate without duration cannot win the tie-break"
+    );
+}
+
+#[test]
+fn provider_ranked_duration_tiebreak_never_overrides_wrong_artist() {
+    let source = track("Neon", "Artist", 202000);
+    let cands = [
+        cand("RightArtist1", "Neon", "Artist", Some(257)),
+        cand("WrongArtist1", "Neon", "Someone Else", Some(202)),
+    ];
+    assert_eq!(
+        matched(decide(&source, &cands)).0.video_id,
+        "RightArtist1",
+        "only identity-compatible candidates enter the duration tie-break"
+    );
+}
+
+#[test]
+fn reviewer_exact_title_named_live_is_accepted() {
+    let source = track("Live", "Artist", 180000);
+    let cands = [cand("ExactLive01", "Live", "Artist", Some(180))];
+    assert_eq!(matched(decide(&source, &cands)).0.video_id, "ExactLive01");
+    let (_, label) = skipped(decide(
+        &source,
+        &[cand("OtherLiveVer01", "Live (Remix)", "Artist", Some(180))],
+    ));
+    assert_eq!(label, "version mismatch");
+}
+
+#[test]
+fn reviewer_short_artist_credit_does_not_match_longer_name() {
+    let source = track("Neon", "Peppers", 180000);
+    let cands = [cand("FullName0001", "Neon", "Red Hot Chili Peppers", Some(180))];
+    let (reason, label) = skipped(decide(&source, &cands));
+    assert!(reason.contains("no confident match"), "{reason}");
+    assert_eq!(label, "title only");
+
+    let weeknd = [cand("Weeknd001", "Neon", "Weeknd", Some(180))];
+    assert_eq!(
+        matched(decide(&track("Neon", "The Weeknd", 180000), &weeknd)).0.video_id,
+        "Weeknd001"
+    );
+    let feat = track("Neon (feat. Guest A)", "Artist", 180000);
+    let ft = [cand("FtSame001", "Neon ft. Guest A", "Artist", Some(180))];
+    assert_eq!(matched(decide(&feat, &ft)).0.video_id, "FtSame001");
+}
+
+#[test]
+fn reviewer_version_diagnosis_does_not_blame_wrong_artist() {
+    let source = track("Neon (Live)", "Artist", 180000);
+    let cands = [
+        cand("PlainWrongArtist", "Neon", "Someone Else", Some(180)),
+        cand("LiveWrongArtist", "Neon (Live)", "Someone Else", Some(180)),
+    ];
+    let (reason, label) = skipped(decide(&source, &cands));
+    assert!(reason.contains("no confident match"), "{reason}");
+    assert_eq!(label, "title only");
+}
+
+#[test]
+fn explicit_preference_uses_badge_within_duration_band() {
+    let source = track("Neon", "Artist", 180000);
+    let cands = [
+        cand("UnknownFirst1", "Neon", "Artist", Some(180)),
+        cand_explicit(
+            "ExplicitLater",
+            "Neon",
+            "Artist",
+            Some(181),
+            ExplicitEvidence::Explicit,
+        ),
+    ];
+    assert_eq!(
+        matched(decide(&source, &cands)).0.video_id,
+        "ExplicitLater",
+        "provisional explicit preference is a tie-break inside the duration band"
+    );
+    let tagged = [
+        cand("UnknownFirst2", "Neon", "Artist", Some(180)),
+        cand("TaggedLater01", "Neon (Explicit)", "Artist", Some(180)),
+    ];
+    assert_eq!(matched(decide(&source, &tagged)).0.video_id, "TaggedLater01");
+}
+
+#[test]
+fn explicit_preference_missing_evidence_keeps_provider_order() {
+    let source = track("Neon", "Artist", 180000);
+    let cands = [
+        cand("UnknownFirst1", "Neon", "Artist", Some(180)),
+        cand("UnknownLater1", "Neon", "Artist", Some(180)),
+    ];
+    assert_eq!(matched(decide(&source, &cands)).0.video_id, "UnknownFirst1");
+    let missing_duration = [
+        cand("NoDurFirst01", "Neon", "Artist", None),
+        cand_explicit(
+            "ExplicitLater",
+            "Neon",
+            "Artist",
+            Some(180),
+            ExplicitEvidence::Explicit,
+        ),
+    ];
+    assert_eq!(
+        matched(decide(&source, &missing_duration)).0.video_id,
+        "ExplicitLater",
+        "absent duration is neutral, so positive explicit evidence wins"
+    );
+}
+
+#[test]
+fn explicit_preference_clean_source_never_uses_explicit() {
+    let source = track("Neon (Clean)", "Artist", 180000);
+    let cands = [
+        cand("UnknownFirst1", "Neon", "Artist", Some(180)),
+        cand_explicit(
+            "ExplicitLater",
+            "Neon",
+            "Artist",
+            Some(180),
+            ExplicitEvidence::Explicit,
+        ),
+    ];
+    assert_eq!(matched(decide(&source, &cands)).0.video_id, "UnknownFirst1");
+    let (reason, label) = skipped(decide(
+        &source,
+        &[cand_explicit(
+            "ExplicitOnly01",
+            "Neon",
+            "Artist",
+            Some(180),
+            ExplicitEvidence::Explicit,
+        )],
+    ));
+    assert!(reason.contains("no confident match"), "{reason}");
+    assert_eq!(label, "content rating");
+}
+
+#[test]
+fn explicit_preference_explicit_source_keeps_explicit_and_refuses_clean() {
+    let source = track("Neon (Explicit)", "Artist", 180000);
+    let cands = [
+        cand("UnknownFirst1", "Neon", "Artist", Some(180)),
+        cand_explicit(
+            "ExplicitLater",
+            "Neon",
+            "Artist",
+            Some(180),
+            ExplicitEvidence::Explicit,
+        ),
+    ];
+    assert_eq!(matched(decide(&source, &cands)).0.video_id, "ExplicitLater");
+    let (_, label) = skipped(decide(
+        &source,
+        &[cand("CleanOnly0001", "Neon (Clean)", "Artist", Some(180))],
+    ));
+    assert_eq!(label, "content rating");
+}
+
+#[test]
+fn explicit_preference_badge_wins_over_contradictory_clean_title() {
+    let source = track("Neon", "Artist", 180000);
+    let contradictory = [cand_explicit(
+        "BadgeExplicit01",
+        "Neon (Clean)",
+        "Artist",
+        Some(180),
+        ExplicitEvidence::Explicit,
+    )];
+    assert_eq!(
+        matched(decide(&source, &contradictory)).0.video_id,
+        "BadgeExplicit01"
+    );
+    let clean_source = track("Neon (Clean)", "Artist", 180000);
+    let (_, label) = skipped(decide(&clean_source, &contradictory));
+    assert_eq!(label, "content rating");
+}
+
+#[test]
+fn explicit_preference_does_not_override_duration_gap() {
+    let source = track("Neon", "Artist", 202000);
+    let cands = [
+        cand("CloseUnknown01", "Neon", "Artist", Some(202)),
+        cand_explicit(
+            "FarExplicit01",
+            "Neon",
+            "Artist",
+            Some(257),
+            ExplicitEvidence::Explicit,
+        ),
+    ];
+    assert_eq!(
+        matched(decide(&source, &cands)).0.video_id,
+        "CloseUnknown01",
+        "explicit badge alone cannot discard a clearly closer duration top"
+    );
+}
+
+#[test]
+fn explicit_preference_never_overrides_identity_or_version_guards() {
+    let source = track("Neon", "Artist", 180000);
+    let wrong_artist = [
+        cand("RightFirst0001", "Neon", "Artist", Some(180)),
+        cand_explicit(
+            "ExplicitWrong1",
+            "Neon",
+            "Someone Else",
+            Some(180),
+            ExplicitEvidence::Explicit,
+        ),
+    ];
+    assert_eq!(
+        matched(decide(&source, &wrong_artist)).0.video_id,
+        "RightFirst0001"
+    );
+    let live = [
+        cand("PlainFirst0001", "Neon", "Artist", Some(180)),
+        cand_explicit(
+            "ExplicitLive01",
+            "Neon (Live)",
+            "Artist",
+            Some(180),
+            ExplicitEvidence::Explicit,
+        ),
+    ];
+    assert_eq!(matched(decide(&source, &live)).0.video_id, "PlainFirst0001");
+}
+
+#[test]
+fn explicit_preference_missing_duration_is_neutral() {
+    let source = track("Neon", "Artist", 180000);
+    let unknown_top = [
+        cand("NoDurFirst01", "Neon", "Artist", None),
+        cand_explicit(
+            "ExplicitLater01",
+            "Neon",
+            "Artist",
+            Some(180),
+            ExplicitEvidence::Explicit,
+        ),
+    ];
+    assert_eq!(
+        matched(decide(&source, &unknown_top)).0.video_id,
+        "ExplicitLater01",
+        "plain untagged source and unknown top without duration must not hide positive evidence"
+    );
+
+    let reverse_missing = [
+        cand("KnownFirst0001", "Neon", "Artist", Some(180)),
+        cand_explicit(
+            "ExplicitNoDur1",
+            "Neon",
+            "Artist",
+            None,
+            ExplicitEvidence::Explicit,
+        ),
+    ];
+    assert_eq!(
+        matched(decide(&source, &reverse_missing)).0.video_id,
+        "ExplicitNoDur1",
+        "the flagged candidate missing duration stays eligible"
+    );
+
+    let both_missing = [
+        cand("NoDurFirst02", "Neon", "Artist", None),
+        cand_explicit(
+            "ExplicitNoDur2",
+            "Neon",
+            "Artist",
+            None,
+            ExplicitEvidence::Explicit,
+        ),
+    ];
+    assert_eq!(
+        matched(decide(&source, &both_missing)).0.video_id,
+        "ExplicitNoDur2",
+        "neither side has a duration, so rating decides"
+    );
+
+    let no_evidence = [
+        cand("NoDurFirst03", "Neon", "Artist", None),
+        cand("NoDurLater03", "Neon", "Artist", None),
+    ];
+    assert_eq!(
+        matched(decide(&source, &no_evidence)).0.video_id,
+        "NoDurFirst03",
+        "absence of evidence keeps provider order"
+    );
+}
+
+#[test]
+fn explicit_preference_missing_duration_respects_known_clean_source() {
+    let clean = track("Neon (Clean)", "Artist", 180000);
+    let cands = [
+        cand("NoDurFirst04", "Neon", "Artist", None),
+        cand_explicit(
+            "ExplicitLater04",
+            "Neon",
+            "Artist",
+            None,
+            ExplicitEvidence::Explicit,
+        ),
+    ];
+    assert_eq!(
+        matched(decide(&clean, &cands)).0.video_id,
+        "NoDurFirst04",
+        "a known clean source never switches to explicit, even without durations"
+    );
+    let only = [cand_explicit(
+        "ExplicitOnly04",
+        "Neon",
+        "Artist",
+        None,
+        ExplicitEvidence::Explicit,
+    )];
+    let (reason, label) = skipped(decide(&clean, &only));
+    assert!(reason.contains("no confident match"), "{reason}");
+    assert_eq!(label, "content rating");
+}
+
+#[test]
+fn multi_credit_source_matches_exact_credit_not_substring() {
+    let source = track("Neon", "Alpha Sound, Beta Sound", 180000);
+    for (id, credit) in [
+        ("PrimaryCredit01", "Alpha Sound"),
+        ("SecondCredit01", "Beta Sound"),
+    ] {
+        let (got, _) = matched(decide(&source, &[cand(id, "Neon", credit, Some(180))]));
+        assert_eq!(got.video_id, id, "{credit}");
+    }
+
+    let single = track("Neon", "Alpha Sound", 180000);
+    let (got, _) = matched(decide(
+        &single,
+        &[cand(
+            "CandidateDuo01",
+            "Neon",
+            "Alpha Sound, Beta Sound",
+            Some(180),
+        )],
+    ));
+    assert_eq!(got.video_id, "CandidateDuo01");
+
+    let (reason, label) = skipped(decide(
+        &source,
+        &[cand("UnrelatedCredit1", "Neon", "Gamma Sound", Some(180))],
+    ));
+    assert!(reason.contains("no confident match"), "{reason}");
+    assert_eq!(label, "title only");
+
+    let (reason, label) = skipped(decide(
+        &source,
+        &[cand(
+            "SharedOnlyCredit1",
+            "Neon",
+            "Alpha Sound, Gamma Sound",
+            Some(180),
+        )],
+    ));
+    assert!(
+        reason.contains("no confident match"),
+        "one shared credit must not prove a different second credit: {reason}"
+    );
+    assert_eq!(label, "title only");
+
+    let (got, _) = matched(decide(
+        &single,
+        &[cand(
+            "AlbumSeparator01",
+            "Neon",
+            "Alpha Sound • Night Drive (Deluxe Edition)",
+            Some(180),
+        )],
+    ));
+    assert_eq!(got.video_id, "AlbumSeparator01");
+
+    let (got, _) = matched(decide(
+        &single,
+        &[cand(
+            "FeatureCredit01",
+            "Neon",
+            "Alpha Sound, Guest Feature",
+            Some(180),
+        )],
+    ));
+    assert_eq!(got.video_id, "FeatureCredit01");
+
+    let (got, _) = matched(decide(
+        &source,
+        &[cand(
+            "DuoPlusFeature1",
+            "Neon",
+            "Alpha Sound, Beta Sound, Guest Feature",
+            Some(180),
+        )],
+    ));
+    assert_eq!(got.video_id, "DuoPlusFeature1");
+
+    let peppers = track("Neon", "Peppers", 180000);
+    let (reason, label) = skipped(decide(
+        &peppers,
+        &[cand(
+            "FullName0001",
+            "Neon",
+            "Red Hot Chili Peppers",
+            Some(180),
+        )],
+    ));
+    assert!(reason.contains("no confident match"), "{reason}");
+    assert_eq!(label, "title only");
 }

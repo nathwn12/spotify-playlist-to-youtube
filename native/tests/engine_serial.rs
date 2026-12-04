@@ -216,6 +216,7 @@ fn fixture(n: usize) -> (Playlist, HashMap<String, Candidate>) {
             artist: track.artist.clone(),
             album: track.album.clone(),
             duration_s: Some(180),
+            ..Candidate::default()
         };
         for query in matching::queries(track) {
             candidates.insert(query, candidate.clone());

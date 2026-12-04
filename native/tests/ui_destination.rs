@@ -294,10 +294,12 @@ fn mid_run_live_view_shows_destination_and_early_progress() {
 fn completed_view_renders_summary() {
     let mut view = live_view(DEST_URL, 100, 100);
     view.live = false;
-    view.summary = "added 100 of 100".to_owned();
+    view.summary = "added 100 · 0 need a look · 0 skipped · of 100 rows read".to_owned();
     let texts = draw(&mut app_for(view), &egui::Context::default());
     assert!(
-        texts.iter().any(|text| text.contains("added 100 of 100")),
+        texts
+            .iter()
+            .any(|text| text.contains("added 100 · 0 need a look · 0 skipped · of 100 rows read")),
         "completion summary was not painted: {texts:?}"
     );
 }

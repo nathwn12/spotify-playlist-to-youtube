@@ -2375,9 +2375,11 @@ impl App {
                                     self.queue_running = false;
                                     self.active_index = None;
                                     self.queue.clear();
+                                    self.selected = None;
                                     self.outcomes.clear();
                                     self.filtered.clear();
                                     self.filtered_source = None;
+                                    self.retained_tally = None;
                                     self.results.clear();
                                     self.queue_started = None;
                                     self.view = RunView::default();
@@ -2496,7 +2498,7 @@ impl App {
                         if width >= 280.0 {
                             let (done, total) = self.footer_counts();
                             let counter = ui.add(egui::Label::new(
-                                RichText::new(format!("{} of {} done", done, total))
+                                RichText::new(format!("{} of {} rows", done, total))
                                     .monospace()
                                     .color(theme::MUTED),
                             ));

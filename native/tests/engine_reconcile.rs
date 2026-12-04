@@ -213,6 +213,7 @@ fn setup(ghost: bool) -> (Arc<FakeYt>, Arc<FakeStore>, Arc<Engine>) {
             artist: tracks[i].artist.clone(),
             album: tracks[i].album.clone(),
             duration_s: Some(180),
+            ..Candidate::default()
         }];
         if i <= RENAMED {
             let alternate = if ghost {
@@ -228,6 +229,7 @@ fn setup(ghost: bool) -> (Arc<FakeYt>, Arc<FakeStore>, Arc<Engine>) {
                     artist: tracks[i].artist.clone(),
                     album: tracks[i].album.clone(),
                     duration_s: Some(179),
+                    ..Candidate::default()
                 });
             }
         }
@@ -300,6 +302,7 @@ fn cand(id: &str, title: &str, artist: &str, seconds: u32) -> Candidate {
         artist: artist.to_string(),
         album: "Test Album".into(),
         duration_s: Some(seconds),
+        ..Candidate::default()
     }
 }
 
@@ -348,12 +351,12 @@ async fn inline_read_reconciles_renamed_tracks_and_completes() {
     assert_eq!(snap.counts.added, 46, "every planned copy landed");
     assert_eq!(yt.add_count(), 46, "every planned copy was appended");
     assert!(
-        snap.summary.contains("added 46 of 47"),
+        snap.summary.contains("added 46 · ") && snap.summary.contains("of 47 rows read"),
         "the summary names the true added count: {}",
         snap.summary
     );
     assert!(
-        !snap.summary.contains("needs a look 13"),
+        !snap.summary.contains("13 need a look"),
         "the 13 reconciled tracks are no longer reported: {}",
         snap.summary
     );
@@ -415,7 +418,7 @@ async fn absent_tracks_stay_unknown_when_no_identity_matches() {
     assert!(!rec.complete, "an unresolved doubt is not complete");
     assert_eq!(snap.counts.unverified, 13);
     assert!(
-        snap.summary.contains("needs a look 13"),
+        snap.summary.contains("13 need a look"),
         "the honest unknown is still named: {}",
         snap.summary
     );
@@ -605,6 +608,7 @@ async fn a_durationless_alternate_clears_nothing() {
                     artist: song.artist.clone(),
                     album: "Test Album".into(),
                     duration_s: None,
+                    ..Candidate::default()
                 },
             ],
         );

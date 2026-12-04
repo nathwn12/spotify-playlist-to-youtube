@@ -24,7 +24,9 @@ Two granularities, and they are not the same promise:
 
 What this cannot do is prove an upstream change raised at all: the embed metadata read is
 best-effort and matching is best-effort, so a change that returns plausible but different
-data is not detected. The per-row reasons in the ledger are the evidence, not the promise.
+data is not detected and a wrong candidate can still be chosen. No live transfer verified
+the current matcher. Row outcomes and reasons are available during and after a run in the
+current session, and are lost on restart or reset; no persistence is claimed.
 
 ## 1. Spotify read — keyless
 
@@ -54,18 +56,23 @@ No Spotify login, no client id, no secret.
 
 ## 3. Matching
 
-- A candidate is judged on title, artist and duration together. `score` is a similarity
-  index, never a probability.
-- Scripts cross: a Japanese-script title and its romaji spelling of the same song align
-  either way. A row whose spellings cross scripts and still has no identified match is
-  **skipped with its reason** — rank 1 is the search engine's opinion and is not used as a
-  fallback.
-- A candidate carried by an exact title alone, with no artist agreement and no duration
-  reading, is refused as `title only` and the next query variant gets its turn. Artist
-  agreement alone, or a duration that is not plainly wrong, still matches.
-- An album-bearing query variant is tried **last**, and only when the source row carries an
-  album. An edition word in that album (deluxe, single, EP, remaster) breaks a near-tie
-  among candidates already within 0.05 of the leader — a widening, never a gate.
+- The matcher reads candidates already returned by the title-and-artist search, in YouTube
+  Music's rank order. It makes no extra request: duration and badge state come from those
+  same results, not a further lookup. A wrong candidate can still be chosen; matching is
+  best-effort and no live transfer verified this behavior.
+- A candidate is eligible when its title corresponds to the source (romanized spelling counts
+  across scripts), its artist credit confirms, and its version signature agrees — a source
+  with no version tag expects an untagged candidate. A candidate with no video id or title,
+  an unconfirmed artist, or an explicit/clean reading that conflicts with the source is
+  rejected; among version-compatible candidates, the first rejection supplies the reason
+  reported.
+- Duration can promote a candidate at least **10 s** closer whose gap is at most half the
+  ranked choice's gap — a tie-break, never a hard rejection.
+- A known explicit badge is preferred among eligible candidates unless the source title
+  says clean or the ranked candidate already carries it. When both durations are known, the
+  preference applies only within **10 s** of the ranked choice. A missing badge is
+  `unknown` and no further lookup fills it; an unlabeled title may still be read for
+  explicit/clean words when the badge is absent.
 - Soft second search: a row whose search never answered (timeout, connection, 429, 5xx) is
   asked once more with its own first query, under the same evidence bar, capped at **8**
   rows per run. A row that answered about the song is never re-searched, and a row still
@@ -138,12 +145,16 @@ that "did not happen":
   take a safe copy first and check the playlist that record may still name.
 
 The practical consequence: after an interrupted or unattributed write, **check the playlist by
-hand**. Leave three things alone:
+hand**. Leave two things alone:
 
-- **Do not press Reset.**
 - **Do not delete the playlist.**
 - **Do not delete `created.json`** — that record is the only copy of the log, the plan and the
   playlist link.
+
+The UI's Reset calls the forced discard path: it clears the current rows but preserves any
+record of an unproven write, and adding the same playlist again resumes it instead of
+creating a second destination. The non-forced engine reset may refuse while an unproven
+write is on record.
 
 ## 7. Order
 

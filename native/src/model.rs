@@ -29,6 +29,15 @@ pub struct Playlist {
     pub tracks: Vec<Track>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExplicitEvidence {
+    #[default]
+    Unknown,
+    Explicit,
+    Clean,
+}
+
 /// One YouTube Music search result.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Candidate {
@@ -37,6 +46,8 @@ pub struct Candidate {
     pub artist: String,
     pub album: String,
     pub duration_s: Option<u32>,
+    #[serde(default)]
+    pub explicit: ExplicitEvidence,
 }
 
 /// A read-back of a YouTube Music playlist.
@@ -248,8 +259,8 @@ pub struct CreateReply {
 #[async_trait]
 pub trait YtApi: Send + Sync {
     async fn search(&self, query: &str) -> Result<Vec<Candidate>>;
-    /// Runs the queries through the server's batch endpoint, at most 25 at a
-    /// time and 1..=10 concurrency, preserving order. One failure is one row.
+    /// Runs up to 25 queries as concurrent client calls (1..=10 workers), preserving order.
+    /// Each cache-missing query sends its own search request; one failure is one row.
     async fn search_batch(
         &self,
         queries: Vec<String>,

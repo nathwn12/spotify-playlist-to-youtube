@@ -775,11 +775,11 @@ impl Engine {
 
     fn summary_line(counts: &Counts, total: usize, note: Option<&str>) -> String {
         let line = format!(
-            "added {} of {} · skipped {} · needs a look {}",
+            "added {} · {} need a look · {} skipped · of {} rows read",
             counts.added,
-            total,
+            Self::needs_a_look(counts),
             counts.skipped,
-            Self::needs_a_look(counts)
+            total
         );
         match note {
             Some(note) if !note.is_empty() => format!("{} · {}", line, note),
@@ -2202,18 +2202,24 @@ impl Engine {
         if ids.iter().any(|id| self.unreadable(id)) {
             return Err(AppError::unknown("a record for this playlist could not be read — nothing was cleared; keep the record and check the playlist by hand"));
         }
-        for id in &ids {
-            if let Some(rec) = self.store.created_load(id) {
-                if !force && !rec.unknown.is_empty() {
-                    return Err(AppError::unknown(format!(
-                        "{} unproven writes — confirming discards the resume record; check the playlist by hand",
-                        rec.unknown.len()
-                    )));
+        if !force {
+            for id in &ids {
+                if let Some(rec) = self.store.created_load(id) {
+                    if !rec.unknown.is_empty() {
+                        return Err(AppError::unknown(format!(
+                            "{} unproven writes — the resume record is kept; check the playlist by hand",
+                            rec.unknown.len()
+                        )));
+                    }
                 }
             }
         }
         for id in &ids {
-            self.store.created_clear(id)?;
+            if let Some(rec) = self.store.created_load(id) {
+                if rec.unknown.is_empty() {
+                    self.store.created_clear(id)?;
+                }
+            }
         }
         let mut st = self.lock();
         st.rows.clear();
@@ -2329,6 +2335,7 @@ mod tests {
         hidden: HashSet<String>,
         inline_landed: bool,
         add_calls: usize,
+        create_calls: usize,
         read_calls: usize,
         batch_sizes: Vec<usize>,
         worker_values: Vec<usize>,
@@ -2377,6 +2384,10 @@ mod tests {
 
         fn add_count(&self) -> usize {
             self.state.lock().unwrap().add_calls
+        }
+
+        fn create_count(&self) -> usize {
+            self.state.lock().unwrap().create_calls
         }
 
         fn batches(&self) -> Vec<(usize, usize)> {
@@ -2460,6 +2471,7 @@ mod tests {
             ids: &[String],
         ) -> Result<CreateReply> {
             let mut st = self.state.lock().unwrap();
+            st.create_calls += 1;
             if st.inline_landed {
                 st.entries.extend(ids.iter().cloned());
             }
@@ -2603,7 +2615,6 @@ mod tests {
             match cands.first() {
                 Some(c) => Decision::Matched {
                     candidate: c.clone(),
-                    score: 1.0,
                     label: "test",
                 },
                 None => Decision::Skipped {
@@ -2660,6 +2671,7 @@ mod tests {
             artist: "Pink Floyd".into(),
             album: String::new(),
             duration_s: Some(180),
+            ..Candidate::default()
         };
         assert!(Engine::identity_proves(&track, &cand));
         let mut other = cand.clone();
@@ -2798,6 +2810,316 @@ mod tests {
                 .any(|(v, _)| v == &first[0]),
             "the doubt survives a complete read that does not answer it"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn discard_run_keeps_uncertain_record_and_readds_resume_it() {
+        let yt = FakeYt::with(true);
+        yt.set_replies(vec![AddReply::Unsure("connection closed".into())]);
+        let store = Arc::new(FakeStore::default());
+        let e = engine(store.clone(), yt.clone(), playlist(10));
+        start(&e);
+        wait_idle(&e).await;
+        let first = store.created_load("sp").unwrap();
+        assert_eq!(
+            first.unknown.len(),
+            1,
+            "the run leaves an unproven write on disk"
+        );
+        assert_eq!(yt.create_count(), 1, "the first run creates one destination");
+        let fingerprint = |r: &Created| {
+            (
+                r.spotify_id.clone(),
+                r.playlist_id.clone(),
+                r.url.clone(),
+                r.title.clone(),
+                r.plan.clone(),
+                r.unknown.clone(),
+                r.floor,
+                r.complete,
+                r.created_at,
+            )
+        };
+
+        e.discard_run().unwrap();
+
+        assert_eq!(e.row_count(), 0, "the transient ledger is cleared");
+        let retained = store
+            .created_load("sp")
+            .expect("the resume record survives a confirmed discard");
+        assert_eq!(
+            fingerprint(&retained),
+            fingerprint(&first),
+            "discarding keeps the exact persisted record"
+        );
+
+        yt.set_replies(Vec::new());
+        start(&e);
+        wait_idle(&e).await;
+        let resumed = e.snapshot();
+        assert!(
+            resumed.error.is_none(),
+            "the resumed run finishes without error: {resumed:?}"
+        );
+        assert_eq!(
+            resumed.phase,
+            "done",
+            "the resumed run reaches the terminal phase"
+        );
+        assert_eq!(
+            resumed.counts.unverified,
+            1,
+            "resume surfaces the frozen write: {:?}",
+            resumed.counts
+        );
+        assert_eq!(
+            resumed.counts.added,
+            9,
+            "resume attributes the copies already present: {:?}",
+            resumed.counts
+        );
+        assert_eq!(
+            yt.create_count(),
+            1,
+            "re-adding the same Spotify id resumes the retained record, no second destination"
+        );
+    }
+
+    #[derive(Default)]
+    struct UnreadableStore {
+        audit: Mutex<Vec<String>>,
+        clears: AtomicUsize,
+    }
+
+    impl Store for UnreadableStore {
+        fn settings(&self) -> Settings {
+            Settings::default()
+        }
+        fn save_settings(&self, _: &Settings) -> Result<()> {
+            Ok(())
+        }
+        fn vault_get(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn vault_set(&self, _: &str, _: &str, _: &str) -> Result<()> {
+            Ok(())
+        }
+        fn vault_remove(&self, _: &str) -> Result<()> {
+            Ok(())
+        }
+        fn created_load(&self, spotify_id: &str) -> Option<Created> {
+            self.audit
+                .lock()
+                .unwrap()
+                .push(format!("created_unreadable {spotify_id} bytes=9"));
+            None
+        }
+        fn created_save(&self, _: &Created) -> Result<()> {
+            Ok(())
+        }
+        fn created_clear(&self, _: &str) -> Result<()> {
+            self.clears.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        fn search_cache_get(&self, _: &str) -> Option<Vec<Candidate>> {
+            None
+        }
+        fn search_cache_put(&self, _: &str, _: &[Candidate]) -> Result<()> {
+            Ok(())
+        }
+        fn log(&self, event: &str, detail: &str) {
+            self.audit
+                .lock()
+                .unwrap()
+                .push(format!("{event} {detail}"));
+        }
+        fn log_tail(&self, n: usize) -> Vec<String> {
+            let audit = self.audit.lock().unwrap();
+            audit.iter().rev().take(n).cloned().collect()
+        }
+    }
+
+    #[test]
+    fn reset_keeps_record_that_cannot_be_read() {
+        let store = Arc::new(UnreadableStore::default());
+        let e = Engine::new(
+            store.clone(),
+            FakeYt::with(false),
+            Arc::new(FakeSpotify {
+                playlist: playlist(1),
+            }),
+        );
+        e.lock().spotify_ids.push("sp".into());
+        assert!(
+            store.log_tail(50).is_empty(),
+            "no unreadable marker is visible before reset"
+        );
+
+        e.reset().unwrap();
+
+        assert_eq!(
+            store.clears.load(Ordering::SeqCst),
+            0,
+            "reset must not delete a record whose JSON cannot be read"
+        );
+        assert!(
+            store
+                .log_tail(50)
+                .iter()
+                .any(|line| line.contains("created_unreadable") && line.contains("sp")),
+            "reset re-reads the record and writes a marker before deciding"
+        );
+    }
+
+    #[test]
+    fn reset_preserves_corrupt_record_after_marker_ages_out() {
+        use crate::store::SqliteStore;
+        use rusqlite::{params, Connection};
+
+        let dir = std::env::temp_dir().join(format!(
+            "sp2yt-reset-corrupt-{}-{}",
+            std::process::id(),
+            now()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let store = SqliteStore::open_in(&dir).unwrap();
+
+        {
+            let db = Connection::open(dir.join("native.db")).unwrap();
+            db.execute(
+                "INSERT INTO created(spotify_id,json,at) VALUES('aged','{not json',0)",
+                [],
+            )
+            .unwrap();
+        }
+        assert!(store.created_load("aged").is_none());
+        {
+            let db = Connection::open(dir.join("native.db")).unwrap();
+            for i in 0..60 {
+                db.execute(
+                    "INSERT INTO audit(ts,event,detail) VALUES(?1,'noise',?2)",
+                    params![i, format!("line {i}")],
+                )
+                .unwrap();
+            }
+        }
+        assert!(
+            !store
+                .log_tail(50)
+                .iter()
+                .any(|line| line.contains("created_unreadable")),
+            "the unreadable marker has aged out of the 50-line tail"
+        );
+
+        let e = Engine::new(
+            store,
+            FakeYt::with(false),
+            Arc::new(FakeSpotify {
+                playlist: playlist(1),
+            }),
+        );
+        e.lock().spotify_ids.push("aged".into());
+
+        e.reset().unwrap();
+
+        let db = Connection::open(dir.join("native.db")).unwrap();
+        let raw: String = db
+            .query_row(
+                "SELECT json FROM created WHERE spotify_id='aged'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(raw, "{not json");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn discard_run_preserves_corrupt_record_after_marker_ages_out() {
+        use crate::store::SqliteStore;
+        use rusqlite::{params, Connection};
+
+        let dir = std::env::temp_dir().join(format!(
+            "sp2yt-discard-corrupt-{}-{}",
+            std::process::id(),
+            now()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let store = SqliteStore::open_in(&dir).unwrap();
+        let clean = r#"{"spotify_id":"clean","playlist_id":"PLclean","url":"u","title":"t","plan":[],"unknown":[],"floor":0,"complete":false,"created_at":0}"#;
+
+        {
+            let db = Connection::open(dir.join("native.db")).unwrap();
+            db.execute(
+                "INSERT INTO created(spotify_id,json,at) VALUES('aged','{not json',0)",
+                [],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO created(spotify_id,json,at) VALUES('clean',?1,0)",
+                params![clean],
+            )
+            .unwrap();
+        }
+        assert!(store.created_load("aged").is_none());
+        assert!(store.created_load("clean").is_some());
+        {
+            let db = Connection::open(dir.join("native.db")).unwrap();
+            for i in 0..60 {
+                db.execute(
+                    "INSERT INTO audit(ts,event,detail) VALUES(?1,'noise',?2)",
+                    params![i, format!("line {i}")],
+                )
+                .unwrap();
+            }
+        }
+        assert!(
+            !store
+                .log_tail(50)
+                .iter()
+                .any(|line| line.contains("created_unreadable")),
+            "the unreadable marker has aged out of the 50-line tail"
+        );
+
+        let e = Engine::new(
+            store,
+            FakeYt::with(false),
+            Arc::new(FakeSpotify {
+                playlist: playlist(1),
+            }),
+        );
+        e.lock().spotify_ids.push("aged".into());
+        e.lock().spotify_ids.push("clean".into());
+
+        e.discard_run().unwrap();
+
+        {
+            let db = Connection::open(dir.join("native.db")).unwrap();
+            let raw: String = db
+                .query_row(
+                    "SELECT json FROM created WHERE spotify_id='aged'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                raw, "{not json",
+                "forced discard must keep an unreadable recovery record"
+            );
+            let clean_rows: i64 = db
+                .query_row(
+                    "SELECT COUNT(*) FROM created WHERE spotify_id='clean'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                clean_rows, 0,
+                "forced discard still clears a readable recovery record"
+            );
+        }
+        drop(e);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3005,7 +3327,6 @@ mod tests {
         } else {
             Decision::Matched {
                 candidate: cands[0].clone(),
-                score: 0.9,
                 label: "test",
             }
         }

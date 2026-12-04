@@ -15,19 +15,18 @@ pub use matching_score::{
 };
 #[allow(unused_imports)]
 pub use matching_text::{
-    ascii_fold, casefold, edition_sig, fold, has_cjk, has_kana, has_latin, normalize, romanize_ja,
-    scripts_cross, seq_ratio, sig_label, version_sig,
+    ascii_fold, casefold, content_rating, edition_sig, fold, has_cjk, has_kana, has_latin,
+    normalize, romanize_ja, scripts_cross, seq_ratio, sig_label, version_sig,
 };
 
 use std::collections::BTreeSet;
 
-use crate::model::{Candidate, ErrKind, Track};
+use crate::model::{Candidate, ErrKind, ExplicitEvidence, Track};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Decision {
     Matched {
         candidate: Candidate,
-        score: f32,
         label: &'static str,
     },
     Skipped {
@@ -40,11 +39,10 @@ fn skip(reason: String, label: &'static str) -> Decision {
     Decision::Skipped { reason, label }
 }
 
-fn matched(s: &Scored<'_>) -> Decision {
+fn matched(cand: &Candidate) -> Decision {
     Decision::Matched {
-        candidate: s.cand.clone(),
-        score: s.score as f32,
-        label: matching_score::evidence_label(s),
+        candidate: cand.clone(),
+        label: "youtube-ranked",
     }
 }
 
@@ -87,103 +85,286 @@ fn found_labels(cands: &[&Candidate]) -> String {
     out
 }
 
+const GENERIC_ARTIST_TOKENS: &[&str] = &[
+    "dj", "mc", "the", "and", "feat", "ft", "featuring", "official", "audio", "video",
+    "music", "topic", "channel", "records", "recordings", "vevo",
+];
+
+fn artist_tokens(s: &str) -> Vec<String> {
+    let primary = s
+        .split(|c| c == '•' || c == '|')
+        .find(|part| !part.trim().is_empty())
+        .unwrap_or(s);
+    fold(primary)
+        .split_whitespace()
+        .map(str::to_string)
+        .collect()
+}
+
+fn substantive_token(t: &str) -> bool {
+    t.chars().count() >= 2
+        && !t.chars().all(|c| c.is_ascii_digit())
+        && !GENERIC_ARTIST_TOKENS.contains(&t)
+}
+
+fn credit_confirms(haystack: &[String], needle: &[String]) -> bool {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return false;
+    }
+    let substantial = needle.len() >= 2 || needle.first().is_some_and(|t| substantive_token(t));
+    substantial
+        && haystack.windows(needle.len()).enumerate().any(|(at, window)| {
+            window == needle
+                && haystack[..at].iter().all(|t| !substantive_token(t))
+                && haystack[at + needle.len()..].iter().all(|t| !substantive_token(t))
+        })
+}
+
+fn credit_parts(s: &str) -> Vec<&str> {
+    s.split(|c| matches!(c, '•' | '|' | ','))
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect()
+}
+
+fn credit_keys(s: &str) -> Vec<Vec<String>> {
+    credit_parts(s)
+        .iter()
+        .map(|part| artist_tokens(part))
+        .filter(|key| !key.is_empty() && (key.len() >= 2 || substantive_token(&key[0])))
+        .collect()
+}
+
+fn exact_credit_match(want: &str, cand: &str) -> bool {
+    let w = credit_keys(want);
+    let c = credit_keys(cand);
+    !w.is_empty()
+        && !c.is_empty()
+        && (w.iter().all(|key| c.contains(key)) || c.iter().all(|key| w.contains(key)))
+}
+
+fn artist_confirms(want: &str, cand: &str) -> bool {
+    let w = artist_tokens(want);
+    let c = artist_tokens(cand);
+    if w.is_empty() || c.is_empty() {
+        return false;
+    }
+    exact_credit_match(want, cand) || credit_confirms(&w, &c) || credit_confirms(&c, &w)
+}
+
+fn core_title(title: &str, artist: &str) -> String {
+    fold(&strip_artist_prefix(title, artist))
+}
+
+fn title_corresponds(track: &Track, cand: &Candidate) -> bool {
+    let want = core_title(&track.title, &track.artist);
+    let got = core_title(&cand.title, &track.artist);
+    if want.is_empty() || got.is_empty() {
+        return false;
+    }
+    if want == got {
+        return true;
+    }
+    if scripts_cross(&track.title, &cand.title)
+        || has_kana(&track.title)
+        || has_kana(&cand.title)
+    {
+        let wr = fold(&romanize_ja(&want));
+        let cr = fold(&romanize_ja(&got));
+        return !wr.is_empty() && !cr.is_empty() && seq_ratio(&wr, &cr) >= 0.6;
+    }
+    false
+}
+
+struct Rejection {
+    reason: String,
+    label: &'static str,
+}
+
+fn reject(track: &Track, cand: &Candidate) -> Option<Rejection> {
+    let query = format!("{} {}", track.title.trim(), track.artist.trim())
+        .trim()
+        .to_string();
+    let details = format!("'{}' | '{}' [{}]", cand.title, cand.artist, cand.video_id);
+    if cand.video_id.trim().is_empty() {
+        return Some(Rejection {
+            reason: format!(
+                "no confident match (candidate {} has no video id) for: {}",
+                details, query
+            ),
+            label: "no id",
+        });
+    }
+    if cand.title.trim().is_empty() {
+        return Some(Rejection {
+            reason: format!(
+                "no confident match (candidate {} has no title) for: {}",
+                details, query
+            ),
+            label: "no title",
+        });
+    }
+    if !title_corresponds(track, cand) {
+        let cross = scripts_cross(&track.title, &cand.title);
+        return Some(Rejection {
+            reason: format!(
+                "no confident match ({}: candidate {} does not correspond to '{}') for: {}",
+                if cross {
+                    "cross-script, not identified"
+                } else {
+                    "title identity not established"
+                },
+                details,
+                track.title,
+                query
+            ),
+            label: if cross { "cross-script" } else { "low confidence" },
+        });
+    }
+    if !artist_confirms(&track.artist, &cand.artist) {
+        return Some(Rejection {
+            reason: format!(
+                "no confident match (title only - artist not identified: candidate {}; no artist similarity with '{}') for: {}",
+                details, track.artist, query
+            ),
+            label: "title only",
+        });
+    }
+    if rating_conflict(source_rating(track), candidate_rating(cand)) {
+        return Some(Rejection {
+            reason: format!(
+                "no confident match (content rating conflict: candidate {} does not agree with '{}') for: {}",
+                details, track.title, query
+            ),
+            label: "content rating",
+        });
+    }
+    None
+}
+
+const DURATION_TIE_BREAK_MIN_MS: u64 = 10_000;
+
+fn duration_delta_ms(track: &Track, cand: &Candidate) -> Option<u64> {
+    if track.duration_ms == 0 {
+        return None;
+    }
+    let secs = cand.duration_s?;
+    if secs == 0 {
+        return None;
+    }
+    Some((i64::from(secs) * 1000 - track.duration_ms as i64).unsigned_abs())
+}
+
+fn closer_duration<'a>(track: &Track, cands: &[&'a Candidate]) -> Option<&'a Candidate> {
+    let top = duration_delta_ms(track, *cands.first()?)?;
+    let best = cands
+        .iter()
+        .filter_map(|c| duration_delta_ms(track, c).map(|d| (d, *c)))
+        .min_by_key(|(d, _)| *d)?;
+    if top.saturating_sub(best.0) >= DURATION_TIE_BREAK_MIN_MS && best.0.saturating_mul(2) <= top {
+        Some(best.1)
+    } else {
+        None
+    }
+}
+
+fn source_rating(track: &Track) -> ExplicitEvidence {
+    content_rating(&track.title)
+}
+
+fn candidate_rating(cand: &Candidate) -> ExplicitEvidence {
+    match cand.explicit {
+        ExplicitEvidence::Unknown => content_rating(&cand.title),
+        known => known,
+    }
+}
+
+fn rating_conflict(want: ExplicitEvidence, got: ExplicitEvidence) -> bool {
+    matches!(
+        (want, got),
+        (ExplicitEvidence::Clean, ExplicitEvidence::Explicit)
+            | (ExplicitEvidence::Explicit, ExplicitEvidence::Clean)
+    )
+}
+
+fn prefer_explicit<'a>(
+    track: &Track,
+    cands: &[&'a Candidate],
+    ranked: &'a Candidate,
+) -> &'a Candidate {
+    if source_rating(track) == ExplicitEvidence::Clean || candidate_rating(ranked) == ExplicitEvidence::Explicit {
+        return ranked;
+    }
+    let ranked_delta = duration_delta_ms(track, ranked);
+    for cand in cands {
+        if candidate_rating(cand) != ExplicitEvidence::Explicit {
+            continue;
+        }
+        if let (Some(have), Some(want)) = (ranked_delta, duration_delta_ms(track, cand)) {
+            if have.abs_diff(want) > DURATION_TIE_BREAK_MIN_MS {
+                continue;
+            }
+        }
+        return cand;
+    }
+    ranked
+}
+
 pub fn decide(track: &Track, cands: &[Candidate]) -> Decision {
     let query = format!("{} {}", track.title.trim(), track.artist.trim())
         .trim()
         .to_string();
     let want_sig = version_sig(&track.title);
-    let pool: Vec<&Candidate> = if !want_sig.is_empty() {
-        let matching: Vec<&Candidate> = cands
-            .iter()
-            .filter(|c| version_sig(&c.title) == want_sig)
-            .collect();
-        if matching.is_empty() {
-            return skip(
-                format!(
-                    "no confident match (version mismatch: want '{}', found [{}]) for: {}",
-                    sig_label(&want_sig),
-                    found_labels(&cands.iter().collect::<Vec<_>>()),
-                    query
-                ),
-                "version mismatch",
-            );
+    let mut versioned: Vec<&Candidate> = Vec::new();
+    let mut compatible: Vec<&Candidate> = Vec::new();
+    let mut first_rejection: Option<Rejection> = None;
+    for cand in cands {
+        let sig = version_sig(&cand.title);
+        let version_ok = if want_sig.is_empty() {
+            sig.is_empty()
+        } else {
+            sig == want_sig
+        };
+        if !version_ok {
+            versioned.push(cand);
+            continue;
         }
-        matching
-    } else {
-        let plain: Vec<&Candidate> = cands
-            .iter()
-            .filter(|c| version_sig(&c.title).is_empty())
-            .collect();
-        if plain.is_empty() && !cands.is_empty() {
-            let refs: Vec<&Candidate> = cands.iter().collect();
+        if let Some(rej) = reject(track, cand) {
+            if first_rejection.is_none() {
+                first_rejection = Some(rej);
+            }
+            continue;
+        }
+        compatible.push(cand);
+    }
+    if let Some(ranked) = closer_duration(track, &compatible).or_else(|| compatible.first().copied()) {
+        return matched(prefer_explicit(track, &compatible, ranked));
+    }
+    if let Some(rej) = first_rejection {
+        return skip(rej.reason, rej.label);
+    }
+    if !versioned.is_empty() {
+        let found = found_labels(&versioned);
+        if want_sig.is_empty() {
             return skip(
                 format!(
                     "no confident match (only {} versions found) for: {}",
-                    found_labels(&refs),
-                    query
+                    found, query
                 ),
                 "only versioned",
             );
         }
-        plain
-    };
-
-    let mut scored = matching_score::scores(track, pool.iter().copied());
-    scored.retain(|s| !s.cand.title.is_empty());
-    if scored.is_empty() {
-        return skip(format!("no ytm result for: {}", query), "no match");
-    }
-    matching_score::prefer_edition(&mut scored, &track.album);
-    let best = scored[0].clone();
-    let second = scored.get(1).map(|s| s.score).unwrap_or(-1.0);
-
-    if matching_score::supported(&best)
-        && (best.score >= 0.85
-            || (best.score >= 0.60 && (scored.len() == 1 || best.score - second >= 0.08)))
-    {
-        return matched(&best);
-    }
-
-    if has_cjk(&track.title) || scored.iter().any(|s| has_cjk(&s.cand.title)) {
-        let mut aligned = matching_score::aligned(track, pool.iter().copied());
-        aligned.retain(|s| !s.cand.title.is_empty());
-        if let Some(top) = aligned.first() {
-            let margin = top.score - aligned.get(1).map(|s| s.score).unwrap_or(0.0);
-            if matching_score::supported(top)
-                && top.score >= 0.72
-                && top.t >= 0.45
-                && (aligned.len() == 1 || margin >= 0.10)
-            {
-                return matched(top);
-            }
-            if scripts_cross(&track.title, &top.cand.title) {
-                return skip(
-                    format!(
-                        "no confident match (cross-script, not identified: best aligned {:.2} '{}' | '{}' - the rank-1 fallback is refused, not guessed) for: {}",
-                        top.score, top.cand.title, top.cand.artist, query
-                    ),
-                    "cross-script",
-                );
-            }
-        }
-    }
-
-    if !matching_score::supported(&best) && !best.d.is_some_and(|d| d > 0.0) {
         return skip(
             format!(
-                "no confident match (title only - artist agreement below 0.50: '{}' | '{}' [{}], similarity {:.2}) for: {}",
-                best.cand.title, best.cand.artist, best.cand.video_id, best.score, query
+                "no confident match (version mismatch: want '{}', found [{}]) for: {}",
+                sig_label(&want_sig),
+                found,
+                query
             ),
-            "title only",
+            "version mismatch",
         );
     }
-    skip(
-        format!(
-            "no confident match (best {:.2}: '{}' | '{}' [{}], runner-up {:.2}) for: {}",
-            best.score, best.cand.title, best.cand.artist, best.cand.video_id, second, query
-        ),
-        "low confidence",
-    )
+    skip(format!("no ytm result for: {}", query), "no match")
 }
 
 const TRANSPORT_HINTS: &[&str] = &[

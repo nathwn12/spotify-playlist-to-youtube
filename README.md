@@ -19,6 +19,10 @@ sp2yt moves a public Spotify playlist into YouTube Music with no API key and no 
 
 Spotify playlists are read anonymously, and so is the YouTube Music search that matches each track. The cookie is needed only to write: creating the playlist, adding tracks, reading the count back and setting the cover. It is held DPAPI-encrypted and never logged. Every track gets a row with its outcome and reason, the landed count is read back from YouTube Music rather than assumed, and running the same playlist again resumes instead of adding everything twice.
 
+Matching sends a title-and-artist search to YouTube Music and reads the candidates it gets back in YouTube's rank order. A candidate is eligible when its title, artist and version agree; duration from the same response can break a close tie but never rejects a candidate, and a known explicit badge can be preferred unless the source says clean. A missing badge is unknown, the matcher makes no extra request, and a wrong candidate can still be chosen — no live transfer has verified this build.
+
+Skipped searches and writes needing a look are counted separately. A write whose outcome is unproven is never re-sent; Reset clears the visible rows but retains the record of that write, so resuming re-attaches to the same playlist instead of creating a second one.
+
 ## Install
 
 Download `sp2yt.exe` from the [latest release](https://github.com/nathwn12/spotify-playlist-to-youtube/releases/latest) and run it. No installer, no runtime to fetch.

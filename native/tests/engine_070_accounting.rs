@@ -229,6 +229,7 @@ fn setup(
             artist: track.artist.clone(),
             album: String::new(),
             duration_s: Some(180),
+            ..Candidate::default()
         };
         for query in matching::queries(track) {
             lookup.insert(query, candidate.clone());
@@ -368,14 +369,15 @@ async fn mixed_twenty_seven_rows_count_only_confirmed_copies() {
         "all detected rows reached a terminal state"
     );
     assert!(
-        snap.summary
-            .contains(&format!("added {CONFIRMED} of {DETECTED}")),
+        snap.summary.contains(&format!(
+            "added {CONFIRMED} · 2 need a look · 1 skipped · of {DETECTED} rows read"
+        )),
         "the summary reports adds, not terminal rows: {}",
         snap.summary
     );
-    assert!(snap.summary.contains("needs a look 2"), "{}", snap.summary);
+    assert!(snap.summary.contains("2 need a look"), "{}", snap.summary);
     assert!(
-        !snap.summary.contains(&format!("added {DETECTED} of")),
+        !snap.summary.contains(&format!("added {DETECTED} ·")),
         "{}",
         snap.summary
     );
