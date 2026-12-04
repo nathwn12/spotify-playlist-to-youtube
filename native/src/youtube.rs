@@ -12,8 +12,8 @@ use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
 
 use crate::model::{
-    AddReply, AppError, Candidate, CreateReply, ErrKind, PlaylistRead, Privacy, Result,
-    SharedStore, Store, YtApi,
+    AddReply, AppError, Candidate, CreateReply, ErrKind, ExplicitEvidence, PlaylistRead, Privacy,
+    Result, SharedStore, Store, YtApi,
 };
 
 const YT_KEY: &str = "AIzaSyC9XL3ZjWddXya6X74dJoCTL-WEYFDNX30";
@@ -1377,6 +1377,23 @@ fn find_duration(s: &str) -> Option<u32> {
     None
 }
 
+fn badge_explicit(renderer: &Value) -> ExplicitEvidence {
+    let Some(badges) = renderer.get("badges").and_then(Value::as_array) else {
+        return ExplicitEvidence::Unknown;
+    };
+    for badge in badges {
+        let icon = badge
+            .get("musicInlineBadgeRenderer")
+            .and_then(|b| b.get("icon"))
+            .and_then(|i| i.get("iconType"))
+            .and_then(Value::as_str);
+        if icon == Some("MUSIC_EXPLICIT_BADGE") {
+            return ExplicitEvidence::Explicit;
+        }
+    }
+    ExplicitEvidence::Unknown
+}
+
 fn card_candidate(sec: &Value) -> Option<Candidate> {
     let card = sec.get("musicCardShelfRenderer")?;
     let runs = card
@@ -1414,6 +1431,7 @@ fn card_candidate(sec: &Value) -> Option<Candidate> {
         artist: sub.trim().to_string(),
         album: String::new(),
         duration_s: find_duration(&sub),
+        explicit: badge_explicit(card),
     })
 }
 
@@ -1469,6 +1487,7 @@ fn candidates_from_search_json(j: &Value) -> Vec<Candidate> {
                             artist: sub,
                             album: String::new(),
                             duration_s: find_duration(&hay),
+                            explicit: badge_explicit(mrl),
                         });
                     }
                 }
@@ -1701,5 +1720,133 @@ mod tests {
             batch_add_replies(&reply, 3).unwrap(),
             vec![AddReply::Added, AddReply::Duplicate, AddReply::Added]
         );
+    }
+
+    fn search_reply(items: Vec<Value>) -> Value {
+        json!({
+            "contents": {
+                "tabbedSearchResultsRenderer": {
+                    "tabs": [{
+                        "tabRenderer": {
+                            "content": {
+                                "sectionListRenderer": {
+                                    "contents": [{ "musicShelfRenderer": { "contents": items } }]
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        })
+    }
+
+    fn explicit_badge() -> Value {
+        json!({ "musicInlineBadgeRenderer": { "icon": { "iconType": "MUSIC_EXPLICIT_BADGE" } } })
+    }
+
+    fn song_row(id: &str, badges: Value) -> Value {
+        json!({
+            "musicResponsiveListItemRenderer": {
+                "playlistItemData": { "videoId": id },
+                "flexColumns": [
+                    { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [
+                        { "text": "Neon", "navigationEndpoint": { "watchEndpoint": { "videoId": id } } }
+                    ] } } },
+                    { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [
+                        { "text": "Artist • 3:00" }
+                    ] } } }
+                ],
+                "badges": badges
+            }
+        })
+    }
+
+    #[test]
+    fn explicit_icon_parser_reads_exact_badge_from_any_position() {
+        let other =
+            json!({ "musicInlineBadgeRenderer": { "icon": { "iconType": "MUSIC_4K_BADGE" } } });
+        let rows = vec![
+            song_row("explicit00001", json!([explicit_badge()])),
+            song_row("laterbadge001", json!([other.clone(), explicit_badge()])),
+            song_row("nonexplicit01", json!([other])),
+            song_row("nobadges0001", json!([])),
+        ];
+        let cands = candidates_from_search_json(&search_reply(rows));
+        let got: Vec<_> = cands
+            .iter()
+            .map(|c| (c.video_id.as_str(), c.explicit))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("explicit00001", ExplicitEvidence::Explicit),
+                ("laterbadge001", ExplicitEvidence::Explicit),
+                ("nonexplicit01", ExplicitEvidence::Unknown),
+                ("nobadges0001", ExplicitEvidence::Unknown),
+            ],
+            "shape adapted from NewPipeExtractor dev mock 0; no live validation"
+        );
+    }
+
+    #[test]
+    fn explicit_icon_parser_ignores_malformed_badges() {
+        let rows = vec![
+            song_row("badarray0001", json!("not-an-array")),
+            song_row(
+                "badtype00001",
+                json!([{ "musicInlineBadgeRenderer": { "icon": { "iconType": 7 } } }]),
+            ),
+            song_row(
+                "badthing0001",
+                json!([{ "icon": { "iconType": "MUSIC_EXPLICIT_BADGE" } }]),
+            ),
+        ];
+        let cands = candidates_from_search_json(&search_reply(rows));
+        assert!(
+            cands
+                .iter()
+                .all(|c| c.explicit == ExplicitEvidence::Unknown),
+            "{cands:?}"
+        );
+    }
+
+    #[test]
+    fn explicit_icon_parser_reads_card_shelf_renderer() {
+        let reply = json!({
+            "contents": {
+                "tabbedSearchResultsRenderer": {
+                    "tabs": [{
+                        "tabRenderer": {
+                            "content": {
+                                "sectionListRenderer": {
+                                    "contents": [{
+                                        "musicCardShelfRenderer": {
+                                            "title": { "runs": [{ "text": "Neon",
+                                                "navigationEndpoint": { "watchEndpoint": { "videoId": "cardexpl0001" } }
+                                            }] },
+                                            "subtitle": { "runs": [{ "text": "Artist • 3:00" }] },
+                                            "badges": [explicit_badge()]
+                                        }
+                                    }]
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        });
+        let cands = candidates_from_search_json(&reply);
+        assert_eq!(cands.len(), 1);
+        assert_eq!(cands[0].explicit, ExplicitEvidence::Explicit);
+    }
+
+    #[test]
+    fn cached_candidate_without_explicit_deserializes_as_unknown() {
+        let old =
+            r#"[{"video_id":"v1","title":"Neon","artist":"Artist","album":"","duration_s":180}]"#;
+        let cands: Vec<Candidate> = serde_json::from_str(old).unwrap();
+        assert_eq!(cands[0].explicit, ExplicitEvidence::Unknown);
+        let written = serde_json::to_string(&cands[0]).unwrap();
+        assert!(written.contains("\"explicit\":\"unknown\""), "{written}");
     }
 }

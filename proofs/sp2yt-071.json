@@ -1,0 +1,31 @@
+{
+  "claim": "0.7.1 isolated release build and offline acceptance pass; no live transfer claimed",
+  "commit": "87086ca5b2086cbfad8b2362ce3a1f88b3e6d2db",
+  "builder": "native-build.ps1 -Smoke -NoDesktop (build lane)",
+  "verifier": "ses_dbfa6ea41ffertwwGpjofQfDLz",
+  "verdict": "pass",
+  "at": "2026-12-04T18:13:55.0707231+08:00",
+  "layer1": {
+    "command": "cargo test --release --locked --offline --manifest-path native/Cargo.toml",
+    "exit": 0,
+    "artifact": "proofs/sp2yt-071-offline.log",
+    "output_sha256": "40ae708b4f7e27978fd8e89e0cfb043d6bb6226196a3b048cb44cb08f34819dd"
+  },
+  "layer2": {
+    "kind": "file",
+    "artifact_kind": "binary",
+    "env": "Windows x64; pwsh 7; cargo 1.100.1; node v26.14.0; repo Q:/PROJECTS/PERSONAL/public/spotify-playlist-to-youtube at HEAD 87086ca5b2086cbfad8b2362ce3a1f88b3e6d2db; isolated smoke profile C:/Users/nathan/AppData/Local/Temp/sp2yt-smoke-9f3080668f5d48c0876a24e44bac8c7c with APPDATA/USERPROFILE/HOME redirected to fresh temp directories",
+    "steps": [
+      "Ran cargo test --release --locked --offline --manifest-path native/Cargo.toml from repo root and captured full raw output, exit 0",
+      "Normalized ANSI escapes and CRLF into proofs/sp2yt-071-offline.log and verified no error payload lines",
+      "Ran pwsh -NoProfile -File scripts/native-build.ps1 -Smoke -NoDesktop from repo root with no SkipTests, exit 0",
+      "Build script verified version 0.7.1 against Cargo.toml and 32x32 icon via FileVersionInfo and ExtractAssociatedIcon",
+      "Isolated --smoke child used a fresh temp profile and returned on first frame; no Desktop install step ran",
+      "Captured native/target/release/sp2yt.exe SHA-256 and confirmed no sp2yt process and no Desktop exe before or after"
+    ],
+    "observation": "Offline suite on HEAD 87086ca5b2086cbfad8b2362ce3a1f88b3e6d2db: 20 test-result lines, 601 passed / 0 failed / 3 ignored, no panics. Isolated build printed version 0.7.1, icon 32x32, exe 5.21 MB, smoke 442 ms, [6/6] SMOKE GREEN. Release exe native/target/release/sp2yt.exe is 5,465,600 bytes, SHA-256 8c6c25585ff561c0c2a5939a6cb8633ba7d9889ec6b6a6115871821238b6c11a. Smoke debug log recorded first frame in 205 ms. No Desktop copy, no clipboard, no cookies, no live network test.",
+    "failure_path": "If the offline suite or isolated smoke exits nonzero, the version or icon check fails, the exe is missing or its hash differs from the recorded SHA-256, the log is unreadable, or proof-check reports a validation failure, the verdict is fail and no build or transfer claim is made.",
+    "artifact": "native/target/release/sp2yt.exe",
+    "sha256": "8c6c25585ff561c0c2a5939a6cb8633ba7d9889ec6b6a6115871821238b6c11a"
+  }
+}

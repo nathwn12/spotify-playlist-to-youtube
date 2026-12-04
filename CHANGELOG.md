@@ -3,13 +3,22 @@
 All notable changes to this project will be documented in this file.
 
 
+## [0.7.1] - 2026-12-04
+
+### Changed
+
+- Matching now reads the candidates returned by the title-and-artist search in YouTube Music's rank order: candidates whose title, artist and version agree are eligible, duration from the same response can break a close tie instead of rejecting a candidate, and a known explicit badge can be preferred where the source does not say clean. A missing badge stays unknown, the matcher makes no extra request, and a wrong match is still possible; no live transfer verified this behavior.
+- Skipped searches and writes needing a look are reported as separate counts. A forced Reset clears the visible rows but retains the record of an unproven write, so adding the same playlist again resumes that record instead of creating a second destination.
+
+No performance figures are claimed for these changes.
+
 ## [0.7.0] - 2026-12-02
 
 ### Changed
 
-- The real gains are ordered batched appends, create-before-search and eliminating duplicate work — not a higher request rate. Search request pace is UNCHANGED from baseline: one search HTTP request per the existing 1 s pace. The documented local 25-query / 10-worker envelope is not upstream rate authorization; pace, backoff and limits are preserved.
+- The real gains are ordered batched appends, create-before-search and eliminating duplicate work. The 1 s search wait applies once per local page of up to 25 queries, before the page rather than before each query; every cache-missing query still issues its own search HTTP POST, so concurrent misses in a page can burst and raise the actual request rate above the rate implied by that wait. No requests-per-second figure is claimed. The documented local 25-query / 10-worker envelope is not upstream rate authorization; backoff and limits are preserved.
 - The destination playlist is created before song search starts, so its id and progress reach the window early instead of after the whole plan has been searched. The empty-create request omits `videoIds`, the evidenced empty-playlist form; provider behaviour for this internal route is unverified, and a rejected create or a reply with no id surfaces the existing write error with no second or blind create.
-- Fixture bench for this release against baseline main@e6231ab (0.6.0); the final bench is re-run on the merged HEAD. Both cold and warm conditions were honest:true, with no flake retries. Parity was 2000/2000, identical and in source order on both sides. Search requests fell from 2000 to 80 (25x fewer) and provider totals from 2043 to 124. Add write calls are unchanged at 21 per side (50 inline on create, 100 per proved slice); create-first adds one verification read, 21 to 22. The zero-latency fixture does not demonstrate a wall-clock speedup: 100x remains a target, not a measured result, and no live authenticated transfer was run.
+- Fixture bench for this release against baseline main@e6231ab (0.6.0); the final bench is re-run on the merged HEAD. Both cold and warm conditions were honest:true, with no flake retries. Parity was 2000/2000, identical and in source order on both sides. The reported drop from 2000 to 80 search requests and from 2043 to 124 total requests counts `search_batch` calls in the FakeYt test double: the baseline drove 2000 individual queries, while this release groups them into local batches of up to 25, so the mock records 80 batch invocations. These are local batch-call counters, not HTTP requests sent to YouTube Music; every cache-missing query still issues its own search POST, and no live provider request-count or speed improvement was proven. Add write calls are unchanged at 21 per side (50 inline on create, 100 per proved slice); create-first adds one verification read, 21 to 22. The zero-latency fixture does not demonstrate a wall-clock speedup: 100x remains a target, not a measured result, and no live authenticated transfer was run.
 - The transfer UI's frame build at 5,000 retained rows fell from 856 µs to 127.6 µs, an 85% drop, with N=12 within host noise. Rendered output is byte-identical apart from the dynamic clock line, and no result, ordering or filter semantics changed.
 - A batched add reply that carries a single global status is Unsure for every id in that batch, never Duplicate or Skipped; a lost create reply is an ambiguous terminal state and is never replayed as a second playlist. Both paths are tested.
 

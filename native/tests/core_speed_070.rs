@@ -209,6 +209,7 @@ async fn bench_070_protocol() {
             artist: t.artist.clone(),
             album: String::new(),
             duration_s: Some(180),
+            ..Candidate::default()
         };
         for q in matching::queries(t) {
             lookup.entry(q).or_insert((i, cand.clone()));
@@ -263,6 +264,7 @@ async fn bench_070_protocol() {
             artist: t.artist.clone(),
             album: String::new(),
             duration_s: Some(180),
+            ..Candidate::default()
         };
         assert!(matches!(
             matching::decide(t, &[cand]),

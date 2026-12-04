@@ -5,6 +5,8 @@ use std::sync::OnceLock;
 
 use unicode_normalization::UnicodeNormalization;
 
+use crate::model::ExplicitEvidence;
+
 pub fn casefold(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -139,7 +141,21 @@ fn tail_start(s: &str) -> Option<usize> {
     None
 }
 
+fn is_bare_tail(s: &str) -> bool {
+    let folded = casefold(&ascii_fold(s));
+    let words: Vec<&str> = folded
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    words.len() == 1
+        && (SIMPLE_TAILS.contains(&words[0])
+            || SUFFIX_TAILS.iter().any(|tail| words[0].starts_with(tail)))
+}
+
 fn truncate_tail(s: &str) -> String {
+    if is_bare_tail(s) {
+        return s.to_string();
+    }
     match tail_start(s) {
         Some(i) => s.chars().take(i).collect(),
         None => s.to_string(),
@@ -355,14 +371,6 @@ pub fn version_sig(title: &str) -> BTreeSet<String> {
             sig.insert((*tag).to_string());
         }
     }
-    if !zones.is_empty() {
-        let zone_words: Vec<&str> = zones.split_whitespace().collect();
-        for tag in EXPLICIT_WORDS {
-            if has_word(&zone_words, tag) {
-                sig.insert(tag.to_string());
-            }
-        }
-    }
     if has_word(&words, "8d") || has_pair(&words, "8", "d", false) {
         sig.insert("8d".to_string());
     }
@@ -376,6 +384,18 @@ pub fn version_sig(title: &str) -> BTreeSet<String> {
         sig.insert(format!("feat:{credit}"));
     }
     sig
+}
+
+pub fn content_rating(title: &str) -> ExplicitEvidence {
+    let zones = sanitize_ascii(&ascii_fold(&version_zones(title).to_lowercase()));
+    let words: Vec<&str> = zones.split_whitespace().collect();
+    if has_word(&words, "explicit") {
+        ExplicitEvidence::Explicit
+    } else if has_word(&words, "clean") {
+        ExplicitEvidence::Clean
+    } else {
+        ExplicitEvidence::Unknown
+    }
 }
 
 pub fn sig_label(sig: &BTreeSet<String>) -> String {

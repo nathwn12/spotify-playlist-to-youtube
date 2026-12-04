@@ -161,6 +161,7 @@ struct FakeEngine {
     rows_by_id: HashMap<String, Vec<Row>>,
     starts: Mutex<Vec<(String, Option<String>, Privacy)>>,
     retries: Mutex<Vec<u64>>,
+    reset_refusal: Mutex<Option<String>>,
 }
 
 impl FakeEngine {
@@ -182,7 +183,10 @@ impl FakeEngine {
         state.view.live = false;
         state.view.phase = "adding".to_owned();
         state.view.done = state.view.total;
-        state.view.summary = format!("added {} of {}", state.view.done, state.view.total);
+        state.view.summary = format!(
+            "added {} · 0 need a look · 0 skipped · of {} rows read",
+            state.view.done, state.view.total
+        );
         let matched = state.view.counts.matched;
         state.view.counts = counts_of(&state.rows);
         state.view.counts.matched = matched.max(state.view.counts.matched);
@@ -197,6 +201,19 @@ impl FakeEngine {
         state.view.live = false;
         state.view.error = Some(message.to_owned());
         state.view.summary.clear();
+    }
+
+    fn seed_view(&self, destination: &str, summary: &str) {
+        let mut state = self.state.lock().unwrap();
+        state.view.playlist_url = destination.to_owned();
+        state.view.summary = summary.to_owned();
+        state.view.live = false;
+        state.view.done = state.rows.len();
+        state.view.total = state.rows.len();
+    }
+
+    fn set_reset_refusal(&self, message: Option<&str>) {
+        *self.reset_refusal.lock().unwrap() = message.map(|text| text.to_owned());
     }
 }
 
@@ -241,6 +258,13 @@ impl TransferControl for FakeEngine {
         1
     }
     fn reset(&self) -> Result<()> {
+        let refusal = self.reset_refusal.lock().unwrap().clone();
+        if let Some(message) = refusal {
+            return Err(sp2yt::model::AppError::unknown(message));
+        }
+        let mut state = self.state.lock().unwrap();
+        state.view = RunView::default();
+        state.rows.clear();
         Ok(())
     }
 }
@@ -318,6 +342,39 @@ fn frame(app: &mut ui::App, ctx: &egui::Context, events: Vec<egui::Event>) -> Ve
             _ => None,
         })
         .collect()
+}
+
+fn frame_texts_with_positions(
+    app: &mut ui::App,
+    ctx: &egui::Context,
+    events: Vec<egui::Event>,
+) -> Vec<(String, egui::Pos2)> {
+    let input = egui::RawInput {
+        screen_rect: Some(window()),
+        events,
+        ..Default::default()
+    };
+    let output = ctx.run(input, |ctx| app.test_draw(ctx));
+    output
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            Shape::Text(text) => Some((
+                text.galley.text().to_owned(),
+                text.pos + text.galley.rect.size() / 2.0,
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+fn button_center(app: &mut ui::App, ctx: &egui::Context, label: &str) -> egui::Pos2 {
+    let positioned = frame_texts_with_positions(app, ctx, vec![]);
+    let (_, at) = positioned
+        .iter()
+        .find(|(text, _)| text == label)
+        .unwrap_or_else(|| panic!("no button {label:?} in {positioned:?}"));
+    *at
 }
 
 fn click(app: &mut ui::App, ctx: &egui::Context, at: egui::Pos2) {
@@ -448,6 +505,7 @@ fn app_with_runs() -> (ui::App, Arc<FakeEngine>, egui::Context) {
         rows_by_id: rows,
         starts: Mutex::new(Vec::new()),
         retries: Mutex::new(Vec::new()),
+        reset_refusal: Mutex::new(None),
     });
     let engine_trait: Arc<dyn TransferControl> = engine.clone();
     let mut app = ui::App::test_app_with_start(
@@ -597,6 +655,7 @@ fn app_for_one_run_with_rows(
         rows_by_id: rows,
         starts: Mutex::new(Vec::new()),
         retries: Mutex::new(Vec::new()),
+        reset_refusal: Mutex::new(None),
     });
     let engine_trait: Arc<dyn TransferControl> = engine.clone();
     let mut app = ui::App::test_app_with_start(
@@ -1214,7 +1273,7 @@ fn resume_during_a_live_run_is_refused_with_the_existing_notice() {
 
 #[test]
 fn large_retained_manifest_frame_time_and_rendered_text_are_stable() {
-    const BASELINE_DIGESTS: [u64; 2] = [0xd939cd113d5ff188, 0x636e111f1bcbc255];
+    const BASELINE_DIGESTS: [u64; 2] = [0x52197dfb5e5e49f1, 0xef2382eaf4cc8814];
     let cases = [
         (
             12usize,
@@ -1316,4 +1375,61 @@ fn large_retained_manifest_frame_time_and_rendered_text_are_stable() {
                 .collect::<Vec<_>>()
         );
     }
+}
+
+#[test]
+fn confirm_reset_clears_retained_view() {
+    let (mut app, engine, ctx) = app_with_runs();
+    engine.seed_view(
+        "https://music.youtube.com/playlist?list=PLKD78-dEBgW4",
+        "added 8 · 0 need a look · 0 skipped · of 12 rows read",
+    );
+    app.test_set_sheet(true);
+    frame(&mut app, &ctx, vec![]);
+    let at = button_center(&mut app, &ctx, "Reset transfer");
+    click(&mut app, &ctx, at);
+    let at = button_center(&mut app, &ctx, "Confirm: delete queue and stop transfer");
+    click(&mut app, &ctx, at);
+    let texts = frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.test_footer_counts(), (0, 0));
+    assert_eq!(
+        app.test_notice().as_deref(),
+        Some("Queue and transfer reset")
+    );
+    assert!(
+        !texts.iter().any(|line| line.contains("PLKD78")),
+        "retained destination survived reset: {texts:?}"
+    );
+    assert!(
+        !texts
+            .iter()
+            .any(|line| line.contains("added 8 · 0 need a look · 0 skipped · of 12 rows read")),
+        "retained summary survived reset: {texts:?}"
+    );
+}
+
+#[test]
+fn refused_reset_keeps_view_and_reports_failure() {
+    let (mut app, engine, ctx) = app_with_runs();
+    engine.seed_view(
+        "https://music.youtube.com/playlist?list=PLKD78-dEBgW4",
+        "added 8 · 0 need a look · 0 skipped · of 12 rows read",
+    );
+    engine.set_reset_refusal(Some("23 copies are unproven; confirm to discard"));
+    app.test_set_sheet(true);
+    frame(&mut app, &ctx, vec![]);
+    let at = button_center(&mut app, &ctx, "Reset transfer");
+    click(&mut app, &ctx, at);
+    let at = button_center(&mut app, &ctx, "Confirm: delete queue and stop transfer");
+    click(&mut app, &ctx, at);
+    let texts = frame(&mut app, &ctx, vec![]);
+    assert!(app.test_notice_failed(), "refusal was not marked as failed");
+    assert_eq!(
+        app.test_notice().as_deref(),
+        Some("23 copies are unproven; confirm to discard")
+    );
+    assert!(
+        texts.iter().any(|line| line.contains("PLKD78")),
+        "refused reset discarded the retained view: {texts:?}"
+    );
 }

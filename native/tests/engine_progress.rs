@@ -317,6 +317,7 @@ fn fixture(n: usize) -> (Playlist, HashMap<String, Candidate>) {
             artist: track.artist.clone(),
             album: track.album.clone(),
             duration_s: Some(180),
+            ..Candidate::default()
         };
         for query in matching::queries(track) {
             candidates.insert(query, candidate.clone());
@@ -399,7 +400,7 @@ async fn incomplete_read_stops_further_slices() {
     assert_eq!(snap.counts.not_sent, n - 25, "every remaining row is named");
     assert!(snap.error.is_none(), "a short read is not a terminal error");
     assert!(
-        snap.summary.contains(&format!("needs a look {}", n - 25)),
+        snap.summary.contains(&format!("{} need a look", n - 25)),
         "the summary names what is left for retry"
     );
     assert_eq!(
@@ -479,11 +480,11 @@ async fn progress_counts_advance_after_every_slice() {
     assert_eq!(mid.counts.added, 125, "counts move before the run ends");
     assert_eq!(mid.done, 125, "done moves before the run ends");
     assert!(
-        mid.summary.contains("added 125 of 379"),
+        mid.summary.contains("added 125 · ") && mid.summary.contains("of 379 rows read"),
         "the live summary names real progress"
     );
     assert!(
-        mid.summary.contains("needs a look"),
+        mid.summary.contains("need a look"),
         "the live summary is plain language"
     );
 
@@ -551,15 +552,15 @@ async fn five_hundred_plan_survives_a_short_read_and_a_duplicate() {
     );
     assert!(snap.phase == "done");
     assert!(
-        snap.summary.contains("added 499 of 500"),
+        snap.summary.contains("added 499 · ") && snap.summary.contains("of 500 rows read"),
         "the final summary names the added count"
     );
     assert!(
-        snap.summary.contains("skipped 0"),
+        snap.summary.contains("0 skipped"),
         "the summary names skips"
     );
     assert!(
-        snap.summary.contains("needs a look 1"),
+        snap.summary.contains("1 need a look"),
         "the summary names what needs a look"
     );
     assert!(
@@ -625,15 +626,15 @@ async fn five_thousand_plan_completes_with_a_throttle() {
         "this fake sent no Retry-After header"
     );
     assert!(
-        snap.summary.contains("added 4998 of 5000"),
+        snap.summary.contains("added 4998 · ") && snap.summary.contains("of 5000 rows read"),
         "the summary names the added count"
     );
     assert!(
-        snap.summary.contains("skipped 0"),
+        snap.summary.contains("0 skipped"),
         "the summary names skips"
     );
     assert!(
-        snap.summary.contains("needs a look 2"),
+        snap.summary.contains("2 need a look"),
         "the summary names what needs a look"
     );
     let rec = store.created_load("sp").unwrap();

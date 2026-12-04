@@ -215,6 +215,7 @@ fn setup() -> (Arc<Mutex<State>>, Arc<FakeStore>, Arc<Engine>) {
                 artist: t.artist.clone(),
                 album: String::new(),
                 duration_s: Some(180),
+                ..Candidate::default()
             },
         );
     }
