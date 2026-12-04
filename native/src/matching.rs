@@ -86,8 +86,22 @@ fn found_labels(cands: &[&Candidate]) -> String {
 }
 
 const GENERIC_ARTIST_TOKENS: &[&str] = &[
-    "dj", "mc", "the", "and", "feat", "ft", "featuring", "official", "audio", "video",
-    "music", "topic", "channel", "records", "recordings", "vevo",
+    "dj",
+    "mc",
+    "the",
+    "and",
+    "feat",
+    "ft",
+    "featuring",
+    "official",
+    "audio",
+    "video",
+    "music",
+    "topic",
+    "channel",
+    "records",
+    "recordings",
+    "vevo",
 ];
 
 fn artist_tokens(s: &str) -> Vec<String> {
@@ -113,11 +127,16 @@ fn credit_confirms(haystack: &[String], needle: &[String]) -> bool {
     }
     let substantial = needle.len() >= 2 || needle.first().is_some_and(|t| substantive_token(t));
     substantial
-        && haystack.windows(needle.len()).enumerate().any(|(at, window)| {
-            window == needle
-                && haystack[..at].iter().all(|t| !substantive_token(t))
-                && haystack[at + needle.len()..].iter().all(|t| !substantive_token(t))
-        })
+        && haystack
+            .windows(needle.len())
+            .enumerate()
+            .any(|(at, window)| {
+                window == needle
+                    && haystack[..at].iter().all(|t| !substantive_token(t))
+                    && haystack[at + needle.len()..]
+                        .iter()
+                        .all(|t| !substantive_token(t))
+            })
 }
 
 fn credit_parts(s: &str) -> Vec<&str> {
@@ -165,10 +184,7 @@ fn title_corresponds(track: &Track, cand: &Candidate) -> bool {
     if want == got {
         return true;
     }
-    if scripts_cross(&track.title, &cand.title)
-        || has_kana(&track.title)
-        || has_kana(&cand.title)
-    {
+    if scripts_cross(&track.title, &cand.title) || has_kana(&track.title) || has_kana(&cand.title) {
         let wr = fold(&romanize_ja(&want));
         let cr = fold(&romanize_ja(&got));
         return !wr.is_empty() && !cr.is_empty() && seq_ratio(&wr, &cr) >= 0.6;
@@ -218,7 +234,11 @@ fn reject(track: &Track, cand: &Candidate) -> Option<Rejection> {
                 track.title,
                 query
             ),
-            label: if cross { "cross-script" } else { "low confidence" },
+            label: if cross {
+                "cross-script"
+            } else {
+                "low confidence"
+            },
         });
     }
     if !artist_confirms(&track.artist, &cand.artist) {
@@ -292,7 +312,9 @@ fn prefer_explicit<'a>(
     cands: &[&'a Candidate],
     ranked: &'a Candidate,
 ) -> &'a Candidate {
-    if source_rating(track) == ExplicitEvidence::Clean || candidate_rating(ranked) == ExplicitEvidence::Explicit {
+    if source_rating(track) == ExplicitEvidence::Clean
+        || candidate_rating(ranked) == ExplicitEvidence::Explicit
+    {
         return ranked;
     }
     let ranked_delta = duration_delta_ms(track, ranked);
@@ -337,7 +359,9 @@ pub fn decide(track: &Track, cands: &[Candidate]) -> Decision {
         }
         compatible.push(cand);
     }
-    if let Some(ranked) = closer_duration(track, &compatible).or_else(|| compatible.first().copied()) {
+    if let Some(ranked) =
+        closer_duration(track, &compatible).or_else(|| compatible.first().copied())
+    {
         return matched(prefer_explicit(track, &compatible, ranked));
     }
     if let Some(rej) = first_rejection {

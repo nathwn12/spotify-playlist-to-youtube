@@ -1763,7 +1763,8 @@ mod tests {
 
     #[test]
     fn explicit_icon_parser_reads_exact_badge_from_any_position() {
-        let other = json!({ "musicInlineBadgeRenderer": { "icon": { "iconType": "MUSIC_4K_BADGE" } } });
+        let other =
+            json!({ "musicInlineBadgeRenderer": { "icon": { "iconType": "MUSIC_4K_BADGE" } } });
         let rows = vec![
             song_row("explicit00001", json!([explicit_badge()])),
             song_row("laterbadge001", json!([other.clone(), explicit_badge()])),
@@ -1802,7 +1803,9 @@ mod tests {
         ];
         let cands = candidates_from_search_json(&search_reply(rows));
         assert!(
-            cands.iter().all(|c| c.explicit == ExplicitEvidence::Unknown),
+            cands
+                .iter()
+                .all(|c| c.explicit == ExplicitEvidence::Unknown),
             "{cands:?}"
         );
     }
@@ -1839,7 +1842,8 @@ mod tests {
 
     #[test]
     fn cached_candidate_without_explicit_deserializes_as_unknown() {
-        let old = r#"[{"video_id":"v1","title":"Neon","artist":"Artist","album":"","duration_s":180}]"#;
+        let old =
+            r#"[{"video_id":"v1","title":"Neon","artist":"Artist","album":"","duration_s":180}]"#;
         let cands: Vec<Candidate> = serde_json::from_str(old).unwrap();
         assert_eq!(cands[0].explicit, ExplicitEvidence::Unknown);
         let written = serde_json::to_string(&cands[0]).unwrap();

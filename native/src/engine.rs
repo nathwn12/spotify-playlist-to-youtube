@@ -2826,7 +2826,11 @@ mod tests {
             1,
             "the run leaves an unproven write on disk"
         );
-        assert_eq!(yt.create_count(), 1, "the first run creates one destination");
+        assert_eq!(
+            yt.create_count(),
+            1,
+            "the first run creates one destination"
+        );
         let fingerprint = |r: &Created| {
             (
                 r.spotify_id.clone(),
@@ -2862,19 +2866,16 @@ mod tests {
             "the resumed run finishes without error: {resumed:?}"
         );
         assert_eq!(
-            resumed.phase,
-            "done",
+            resumed.phase, "done",
             "the resumed run reaches the terminal phase"
         );
         assert_eq!(
-            resumed.counts.unverified,
-            1,
+            resumed.counts.unverified, 1,
             "resume surfaces the frozen write: {:?}",
             resumed.counts
         );
         assert_eq!(
-            resumed.counts.added,
-            9,
+            resumed.counts.added, 9,
             "resume attributes the copies already present: {:?}",
             resumed.counts
         );
@@ -2928,10 +2929,7 @@ mod tests {
             Ok(())
         }
         fn log(&self, event: &str, detail: &str) {
-            self.audit
-                .lock()
-                .unwrap()
-                .push(format!("{event} {detail}"));
+            self.audit.lock().unwrap().push(format!("{event} {detail}"));
         }
         fn log_tail(&self, n: usize) -> Vec<String> {
             let audit = self.audit.lock().unwrap();

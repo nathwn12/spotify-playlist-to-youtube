@@ -10,7 +10,7 @@ Usage lives in `README.md`; the transfer contract lives in `docs/PROTOCOL.md`. N
 
 ## Landmines / do-not-touch
 
-- `native/src/model.rs` is the contract every other module compiles against: `YtApi`, `SpotifyApi`, `Store`, `TransferControl`, `Decision`. Change it deliberately and everywhere, or not at all; a worker never edits it.
+- `native/src/model.rs` is the contract every other module compiles against: `YtApi`, `SpotifyApi`, `Store`, `TransferControl`, `Decision`. Change it deliberately and everywhere, or not at all; a worker may make narrowly scoped changes when explicitly authorized by the owner; independently review contract changes.
 - The version has one source: `native/Cargo.toml`. `native/app.rc` repeats it as the exe's `FILEVERSION`, and the build lane throws when the two disagree. Never add a third copy.
 - `native/app.rc` must not include `<windows.h>`: `rc.exe` runs without the SDK include paths, refuses the file with `RC1015`, and the exe ships with no icon and no version while the build stays green. The version block is `1 VERSIONINFO`; a string-named block compiles but leaves `FileVersionInfo` empty.
 - The app is one process with no local server and no WebView. Do not add an HTTP listener, a browser surface or a second window: Spotify reads and the YouTube Music search are anonymous, and the cookie is needed only to write.

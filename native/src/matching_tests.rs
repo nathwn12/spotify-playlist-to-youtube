@@ -600,7 +600,12 @@ fn provider_ranked_blinding_lights_synthetic_official_first() {
             "The Weeknd • 3:20",
             Some(200),
         ),
-        cand("SynthOtherBL001", "Blinding Lights", "The Weeknd", Some(200)),
+        cand(
+            "SynthOtherBL001",
+            "Blinding Lights",
+            "The Weeknd",
+            Some(200),
+        ),
     ];
     let (got, _) = matched(decide(&source, &cands));
     assert_eq!(got.video_id, "SynthOfficialBL01");
@@ -619,7 +624,12 @@ fn provider_ranked_wrong_artist_first_is_not_selected() {
 
     let (reason, _) = skipped(decide(
         &source,
-        &[cand("CoverOnly0001", "Neon (Cover)", "Someone Else", Some(180))],
+        &[cand(
+            "CoverOnly0001",
+            "Neon (Cover)",
+            "Someone Else",
+            Some(180),
+        )],
     ));
     assert!(reason.contains("no confident match"), "{reason}");
 }
@@ -638,7 +648,10 @@ fn provider_ranked_live_remix_conflict_is_refused() {
         cand("LiveFirst0002", "Neon (Live)", "Artist", Some(180)),
         cand("StudioSecond1", "Neon", "Artist", Some(180)),
     ];
-    assert_eq!(matched(decide(&source, &with_studio)).0.video_id, "StudioSecond1");
+    assert_eq!(
+        matched(decide(&source, &with_studio)).0.video_id,
+        "StudioSecond1"
+    );
 }
 
 #[test]
@@ -656,7 +669,10 @@ fn provider_ranked_benign_suffix_not_discarded() {
 #[test]
 fn provider_ranked_missing_artist_or_ambiguity_is_not_confident() {
     let source = track("Neon", "Artist", 180000);
-    let (reason, _) = skipped(decide(&source, &[cand("NoArtist0001", "Neon", "", Some(180))]));
+    let (reason, _) = skipped(decide(
+        &source,
+        &[cand("NoArtist0001", "Neon", "", Some(180))],
+    ));
     assert!(reason.contains("no confident match"), "{reason}");
 
     let ambiguous = [
@@ -702,7 +718,12 @@ fn provider_ranked_artist_spelling_variant_is_accepted() {
     let cands = [cand("Weeknd001", "Blinding Lights", "Weeknd", Some(200))];
     assert_eq!(matched(decide(&source, &cands)).0.video_id, "Weeknd001");
     let short = track("Blinding Lights", "Weeknd", 200000);
-    let full = [cand("TheWeeknd01", "Blinding Lights", "The Weeknd", Some(200))];
+    let full = [cand(
+        "TheWeeknd01",
+        "Blinding Lights",
+        "The Weeknd",
+        Some(200),
+    )];
     assert_eq!(matched(decide(&short, &full)).0.video_id, "TheWeeknd01");
 }
 
@@ -712,7 +733,9 @@ fn provider_ranked_first_valid_result_wins_after_reorder() {
     let first = cand("RankedFirst01", "Neon", "Artist", Some(180));
     let second = cand("RankedSecond1", "Neon", "Artist • 4:21", Some(180));
     assert_eq!(
-        matched(decide(&source, &[first.clone(), second.clone()])).0.video_id,
+        matched(decide(&source, &[first.clone(), second.clone()]))
+            .0
+            .video_id,
         "RankedFirst01"
     );
     assert_eq!(
@@ -827,14 +850,21 @@ fn reviewer_exact_title_named_live_is_accepted() {
 #[test]
 fn reviewer_short_artist_credit_does_not_match_longer_name() {
     let source = track("Neon", "Peppers", 180000);
-    let cands = [cand("FullName0001", "Neon", "Red Hot Chili Peppers", Some(180))];
+    let cands = [cand(
+        "FullName0001",
+        "Neon",
+        "Red Hot Chili Peppers",
+        Some(180),
+    )];
     let (reason, label) = skipped(decide(&source, &cands));
     assert!(reason.contains("no confident match"), "{reason}");
     assert_eq!(label, "title only");
 
     let weeknd = [cand("Weeknd001", "Neon", "Weeknd", Some(180))];
     assert_eq!(
-        matched(decide(&track("Neon", "The Weeknd", 180000), &weeknd)).0.video_id,
+        matched(decide(&track("Neon", "The Weeknd", 180000), &weeknd))
+            .0
+            .video_id,
         "Weeknd001"
     );
     let feat = track("Neon (feat. Guest A)", "Artist", 180000);
@@ -876,7 +906,10 @@ fn explicit_preference_uses_badge_within_duration_band() {
         cand("UnknownFirst2", "Neon", "Artist", Some(180)),
         cand("TaggedLater01", "Neon (Explicit)", "Artist", Some(180)),
     ];
-    assert_eq!(matched(decide(&source, &tagged)).0.video_id, "TaggedLater01");
+    assert_eq!(
+        matched(decide(&source, &tagged)).0.video_id,
+        "TaggedLater01"
+    );
 }
 
 #[test]
