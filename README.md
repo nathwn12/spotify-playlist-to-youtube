@@ -75,6 +75,10 @@ The Python and WebView app this replaced is still in the tree as `backend.py`, `
 
 **Unverified** — as-is, use at your own risk. A transfer needs a valid YouTube Music cookie; the write path is covered by tests against recorded replies, and no live transfer has been run against this build.
 
+## License
+
+MIT. See [LICENSE](LICENSE).
+
 ## Links
 
 - [Changelog](CHANGELOG.md)
