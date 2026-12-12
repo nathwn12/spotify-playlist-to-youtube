@@ -1129,7 +1129,6 @@ fn real_engine_rows_flow_through_app_chips_on_one_selected_source() {
     );
     let ctx = egui::Context::default();
     frame(&mut app, &ctx, vec![]);
-    // Detection runs live here; a no-cookie report must not demote the saved path.
     app.test_detect(None, "looked in Desktop, Downloads");
     accept_transfer(&mut app, &ctx);
     for _ in 0..300 {

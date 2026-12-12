@@ -1,4 +1,3 @@
-//! Spotify public playlist read: embed metadata + anonymous pathfinder.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -123,8 +122,6 @@ impl SpotifyClient {
         Some(v)
     }
 
-    // The bundle stores the TOTP secret as an escaped JavaScript string literal;
-    // Python reproduces `unicode_escape` before XOR-obfuscation.
     fn decode_unicode_escape(raw: &str) -> String {
         let chars: Vec<char> = raw.chars().collect();
         let mut out = String::with_capacity(raw.len());
@@ -526,7 +523,6 @@ impl SpotifyClient {
                 "spotify totp secrets not found (player bundle changed?)",
             ));
         }
-        // The persisted hash is a fallback for a bundle that omits the query hash.
         let qhash = Self::find_query_hash(&js).unwrap_or_else(|| DEFAULT_QHASH.to_string());
         let mut guard = self.bundle.lock().await;
         *guard = Some(CachedBundle {

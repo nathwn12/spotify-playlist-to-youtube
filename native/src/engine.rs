@@ -19,7 +19,6 @@ const SOFT_SEARCH_MAX: usize = 8;
 const SHORT_READ_REASON: &str =
     "not sent - YouTube's playlist read came back short; retry to continue";
 
-/// YouTube playlist cap; a larger plan is split into sequential shards.
 pub const YT_PLAYLIST_CAP: usize = 5000;
 pub const ADD_INTERVAL: Duration = Duration::from_secs(1);
 pub const SEARCH_INTERVAL: Duration = Duration::from_secs(1);
@@ -40,7 +39,6 @@ pub struct PageReport {
     pub retry_after: u64,
 }
 
-/// The real network client turns pacing on; fakes keep runs instant.
 pub fn enable_network_pacing() {
     NETWORK_PACING.store(true, Ordering::SeqCst);
 }
@@ -90,7 +88,6 @@ impl Pace {
 
 pub use crate::store::METRIC_LINE_MAX;
 
-/// Pure, locale-free audit line for one search page. `r=1` means Retry-After was applied.
 pub fn search_page_metric(
     queries: usize,
     elapsed_ms: u64,
@@ -105,7 +102,6 @@ pub fn search_page_metric(
     )
 }
 
-/// Pure audit line for one add batch. `inline=1` is the single create request, `0` is sliced.
 pub fn add_batch_metric(count: usize, elapsed_ms: u64, inline: bool) -> String {
     format!(
         "add batch n={count} {elapsed_ms}ms inline={}",
@@ -113,7 +109,6 @@ pub fn add_batch_metric(count: usize, elapsed_ms: u64, inline: bool) -> String {
     )
 }
 
-/// Pure cover-outcome line; the run tag is appended by the metric sink.
 pub fn cover_metric(outcome: &Result<()>) -> String {
     match outcome {
         Ok(()) => "cover ok".to_string(),
@@ -161,8 +156,6 @@ fn collapse_cover_ws(text: &str) -> String {
     out
 }
 
-/// Pure completion line. `set=inst` are run-scoped instrumented counters; `pace=` is the
-/// cumulative PaceReport in add/search/read/backoff/retry/cooldown order.
 pub fn completion_metric(
     wall_ms: u64,
     pages: u64,
@@ -179,7 +172,6 @@ pub fn completion_metric(
     )
 }
 
-/// Additive stage line for the bench harness; existing metric keys are unchanged.
 pub fn stage_metric(
     spotify_ms: u64,
     search_ms: u64,
@@ -192,7 +184,6 @@ pub fn stage_metric(
     )
 }
 
-/// Named state returned when a start arrives while a transfer is already live.
 pub const ALREADY_RUNNING: &str = "already running";
 
 type Decider = fn(&Track, &[Candidate]) -> Decision;
@@ -323,7 +314,6 @@ impl Engine {
         engine
     }
 
-    /// Test seam: the production defaults saturate one request per second.
     pub fn set_pace(&self, add: Duration, search: Duration, backoff: Duration) {
         self.pace
             .add_ns
@@ -336,7 +326,6 @@ impl Engine {
             .store(backoff.as_nanos() as u64, Ordering::SeqCst);
     }
 
-    /// Test seam: cap a Retry-After cooldown so tests do not wait in real seconds.
     pub fn set_page_backoff_cap(cap: Duration) {
         PAGE_BACKOFF_CAP_NS.store(cap.as_nanos() as u64, Ordering::SeqCst);
     }
@@ -349,7 +338,6 @@ impl Engine {
         }
     }
 
-    /// Test seam: clear the page counters and cooldown between cases.
     pub fn reset_page_state() {
         PAGE_PACES.store(0, Ordering::SeqCst);
         PAGE_COOLDOWNS.store(0, Ordering::SeqCst);
@@ -357,7 +345,6 @@ impl Engine {
         Self::set_cooldown(Duration::ZERO);
     }
 
-    /// One read page request: wait out the app-wide cooldown, then the pacing gap.
     pub async fn pace_page_request() {
         let wait = Self::cooldown_remaining();
         if !wait.is_zero() {
@@ -376,7 +363,6 @@ impl Engine {
         Self::set_cooldown(Duration::from_secs(secs).min(cap));
     }
 
-    /// Test seam: hold the app-wide cooldown without spending wall time here.
     pub fn hold_cooldown(duration: Duration) {
         Self::set_cooldown(duration);
     }
@@ -883,8 +869,6 @@ impl Engine {
         at == plan.len()
     }
 
-    // A complete read can name an id the plan did not carry; accept it only
-    // when a fresh search identifies that id as this track.
     fn identity_text(s: &str) -> String {
         let composed: String = s.nfkc().collect();
         composed

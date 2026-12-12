@@ -105,7 +105,6 @@ pub fn state_label(view: &RunView, checking_cookie: bool) -> String {
     "idle".to_owned()
 }
 
-/// The destination a run created, shown as soon as the engine publishes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Destination {
     pub label: String,
@@ -286,8 +285,6 @@ pub enum SpotifyLink {
     Other,
 }
 
-/// The reader only understands playlists. Albums and tracks are named instead
-/// of queued, so a paste never disappears without an explanation.
 pub fn classify_spotify(input: &str) -> SpotifyLink {
     if let Some(id) = parse_spotify_id(input) {
         return SpotifyLink::Playlist(id);
@@ -342,7 +339,6 @@ fn split_glued_playlist_urls(token: &str) -> Vec<&str> {
     out
 }
 
-/// One paste can carry several links, separated by newlines, spaces or commas.
 pub fn paste_tokens(text: &str) -> Vec<String> {
     text.split(|c: char| c.is_whitespace() || c == ',')
         .filter(|token| !token.is_empty())
@@ -355,8 +351,6 @@ pub fn paste_tokens(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Peel a cookie export away from any other text in the same paste. Only the
-/// export lines are adopted; the rest is available for queueing.
 pub fn split_cookie_and_text(text: &str) -> (Option<String>, String) {
     let mut cookie = Vec::new();
     let mut rest = Vec::new();
@@ -835,7 +829,6 @@ pub fn can_transfer(connected: bool, count: usize, running: bool) -> bool {
     connected && count > 0 && !running
 }
 
-/// Elide by measured pixels, not character count: proportional glyphs are not 7px wide.
 pub fn elide_to_width<F>(text: &str, max_width: f32, ellipsis: &str, measure: F) -> String
 where
     F: Fn(&str) -> f32,
@@ -923,7 +916,6 @@ pub fn terminal_status(status: QueueStatus) -> bool {
     )
 }
 
-/// Only call it finished when every row is terminal, no fatal error is set, and every run is proven complete.
 pub fn finish_hint(
     queue_terminal: bool,
     proofs: &[RunProof],
@@ -995,11 +987,6 @@ pub fn hint_for(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Cookie clipboard / connection presentation.
-// Values never leave this module as plain text: only names, domains and a
-// four-character tail are exposed for display.
-// ---------------------------------------------------------------------------
 
 const YT_AUTH_NAMES: [&str; 8] = [
     "SAPISID",
@@ -1048,17 +1035,14 @@ fn push_auth(list: &mut Vec<(String, String)>, name: &str, value: &str) {
     }
 }
 
-/// Everything the UI is allowed to show about a pasted cookie export.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CookieSummary {
     pub cookies: usize,
     pub domains: Vec<String>,
-    /// (name, masked tail) - never a whole value.
     pub auth: Vec<(String, String)>,
 }
 
 impl CookieSummary {
-    /// Wrapped lines drawn inside the fixed-height paste box.
     pub fn lines(&self) -> Vec<String> {
         let mut out = vec![format!("{} cookies", self.cookies)];
         if !self.domains.is_empty() {
@@ -1079,7 +1063,6 @@ impl CookieSummary {
         self.auth.iter().map(|(name, _)| name.clone()).collect()
     }
 
-    /// "12 cookies, .youtube.com" - used by the clipboard offer line.
     pub fn count_domain(&self) -> String {
         let domain = self
             .domains
@@ -1089,7 +1072,6 @@ impl CookieSummary {
         format!("{} cookies, {}", self.cookies, domain)
     }
 
-    /// "12 cookies, .youtube.com, SAPISID" - the success banner, names only.
     pub fn banner(&self) -> String {
         let base = self.count_domain();
         match self.auth_names().first() {
@@ -1099,8 +1081,6 @@ impl CookieSummary {
     }
 }
 
-/// Display-only parse of a cookie export. It counts rows/pairs and records
-/// domains and auth names; validation stays in the store parser.
 pub fn cookie_summary(text: &str) -> CookieSummary {
     let mut out = CookieSummary::default();
     let lower = text.to_ascii_lowercase();
@@ -1150,9 +1130,6 @@ pub fn cookie_summary(text: &str) -> CookieSummary {
     out
 }
 
-/// The store parser is the only definition of a cookie export. A row the
-/// clipboard flattened into spaces is a cookie here for exactly the same
-/// reason it is one when saved.
 pub fn is_cookie_export(text: &str) -> bool {
     let normalized = crate::store::normalize_cookie(text);
     let pairs: Vec<(&str, &str)> = normalized
@@ -1164,8 +1141,6 @@ pub fn is_cookie_export(text: &str) -> bool {
     pairs.len() >= 2 || pairs.iter().any(|(name, _)| is_auth_name(name))
 }
 
-/// Link or cookie text must be classified window-wide, even while a text
-/// field owns the keyboard. Everything else belongs in the focused field.
 pub fn is_actionable_paste(text: &str) -> bool {
     let (cookie, rest) = split_cookie_and_text(text);
     cookie.is_some()
@@ -1174,7 +1149,6 @@ pub fn is_actionable_paste(text: &str) -> bool {
             .any(|token| !matches!(classify_spotify(token), SpotifyLink::Other))
 }
 
-/// Earliest dated row in an export, or 0 when no row carries a date.
 pub fn export_expiry(text: &str) -> i64 {
     let mut earliest = 0;
     for line in text.lines() {
@@ -1216,8 +1190,6 @@ pub enum CookiePasteDecision {
     Keep(String),
 }
 
-/// Newest valid export wins. An unknown or expired saved cookie cannot block
-/// a fresh paste; a working one keeps its place unless the paste is newer.
 pub fn decide_cookie_paste(
     state: CookieState,
     saved_payload: &str,
@@ -1256,12 +1228,9 @@ pub fn cookie_fingerprint(text: &str) -> String {
         .collect()
 }
 
-/// One pending, non-stacking offer. A changed export replaces it; the same
-/// text is never offered twice while last_hash remembers it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ClipboardOffer {
     pub hash: String,
-    /// Raw export, held in memory only - never rendered.
     pub raw: String,
     pub summary: CookieSummary,
     pub source: String,
@@ -1352,8 +1321,6 @@ pub fn clock_label() -> String {
     )
 }
 
-// Plain-language user strings. Every line states one idea: what I did, what I
-// need, or what this is. No implementation words are exposed here.
 pub const MSG_ALREADY_SAVED: &str =
     "That cookie is already saved. Paste a fresh export only if transfers fail.";
 pub const MSG_NOT_SPOTIFY: &str = "That is not a Spotify link or a cookie";
@@ -1393,7 +1360,6 @@ pub fn adopted_clipboard_line(checked: &str) -> String {
     format!("adopted from the clipboard · checked {checked}")
 }
 
-/// All strings this module exposes to the screen, for the plain-language guard.
 pub fn user_strings() -> Vec<String> {
     let mut out: Vec<String> = [
         MSG_ALREADY_SAVED,
@@ -1430,9 +1396,6 @@ pub struct StyleChoice {
     pub label: String,
 }
 
-/// The selected choice carries the accent with dark ink; unselected stays a
-/// neutral filled surface. The check glyph is part of the label so it renders
-/// through the same text path in every theme.
 pub fn privacy_choice(selected: bool, privacy: Privacy, accent: [u8; 3]) -> StyleChoice {
     let name = privacy.label();
     if selected {
@@ -1458,7 +1421,6 @@ pub struct CookieCandidate {
     pub expires_at: i64,
 }
 
-/// Newest valid export wins, whatever folder or the clipboard supplied it.
 pub fn newest_cookie(candidates: &[CookieCandidate]) -> Option<&CookieCandidate> {
     candidates
         .iter()

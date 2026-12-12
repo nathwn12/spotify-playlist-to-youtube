@@ -1,4 +1,3 @@
-//! YouTube Music: cookie check, InnerTube search, create, add, read, cover.
 
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -44,8 +43,6 @@ pub struct HttpReply {
     pub retry_after: Option<u64>,
 }
 
-/// Upload target from the start reply: x-goog-upload-url wins; an upload id
-/// alone reuses the start path with a resumable query.
 pub fn cover_upload_target(start_url: &str, headers: &HeaderMap) -> Option<String> {
     fn value(h: &HeaderMap, name: &str) -> Option<String> {
         h.get(name)
@@ -77,8 +74,6 @@ pub fn cover_upload_target(start_url: &str, headers: &HeaderMap) -> Option<Strin
     ))
 }
 
-/// Commit verdict: one exact STATUS_SUCCEEDED counts; STATUS_FAILED or a
-/// top-level error object vetoes it.
 pub fn cover_commit_ok(reply: &str) -> bool {
     let v = match serde_json::from_str::<Value>(reply) {
         Ok(v) if v.is_object() => v,
@@ -105,7 +100,6 @@ pub fn cover_commit_ok(reply: &str) -> bool {
     succeeded
 }
 
-/// Usable image content type from the download reply, or its exact refusal.
 pub fn cover_image_type(
     status: StatusCode,
     ctype: Option<&str>,
@@ -133,7 +127,6 @@ pub fn cover_image_type(
     Ok(ctype)
 }
 
-/// Only HTTP 409 is re-sent: at most four attempts, 200/400/800 ms apart.
 pub async fn cover_commit_with_retry<F, Fut, S, Sus>(mut send: F, mut wait: S) -> Result<HttpReply>
 where
     F: FnMut() -> Fut,
@@ -185,7 +178,6 @@ impl Client {
     }
 
     fn search_headers() -> Result<HeaderMap> {
-        // InnerTube search is anonymous: sending a cookie changes neither the reply nor its shape.
         let mut h = HeaderMap::new();
         put_header(&mut h, "content-type", "application/json")?;
         put_header(&mut h, "user-agent", "Mozilla/5.0")?;
@@ -336,8 +328,6 @@ impl Client {
     }
 }
 
-/// Provider behaviour unverified — community/history evidence only: the evidenced
-/// empty-create form omits `videoIds` rather than sending an empty array.
 pub fn create_request_body(title: &str, privacy: Privacy, video_ids: &[String]) -> Value {
     let mut body = json!({
         "context": {"client": client()},
@@ -464,9 +454,6 @@ impl YtApi for Client {
         add_reply_from(&reply)
     }
 
-    /// One request carries every ACTION_ADD_VIDEO in input order. The endpoint
-    /// answers one global status, so that status is surfaced to every item; an
-    /// ambiguous reply makes every item Unsure and nothing is replayed.
     async fn add_batch(&self, playlist_id: &str, video_ids: &[String]) -> Result<Vec<AddReply>> {
         if video_ids.is_empty() {
             return Ok(Vec::new());
@@ -674,7 +661,6 @@ fn checked_cookie(cookie: &str) -> Result<String> {
     Ok(c)
 }
 
-/// Local half of check_cookie: shape and SAPISID checks, no network call.
 pub fn check_cookie_local(cookie: &str) -> Result<()> {
     checked_cookie(cookie).map(|_| ())
 }
@@ -720,8 +706,6 @@ fn transport_error(e: &reqwest::Error) -> AppError {
     }
 }
 
-/// Paginates a playlist read. Every page request waits out the app-wide
-/// cooldown and takes one pacing gap, so N pages cost N pacings.
 pub async fn collect_paced_pages<F, Fut>(playlist_id: &str, mut fetch: F) -> Result<PlaylistRead>
 where
     F: FnMut(Option<String>) -> Fut,
@@ -880,7 +864,6 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn sapisid_hash_at(cookie: &str, origin: &str, ts: u64) -> Result<String> {
-    // SAPISIDHASH goes stale in minutes: it is re-derived from the live cookie on every call.
     let sid = find_sapisid(cookie).ok_or_else(|| {
         AppError::auth(
             "yt cookie missing SAPISID (paste full Cookie from music.youtube.com DevTools)",
@@ -905,12 +888,10 @@ fn search_key(query: &str) -> String {
 
 static SEARCH_CACHE_HITS: AtomicU64 = AtomicU64::new(0);
 
-/// Hits recorded by the single lookup `search_once` already performs.
 pub fn search_cache_hits() -> u64 {
     SEARCH_CACHE_HITS.load(Ordering::Relaxed)
 }
 
-/// The one cache lookup on the search path; reports hits without a second read.
 pub fn search_cached(store: &dyn Store, query: &str) -> Option<Vec<Candidate>> {
     let hit = store.search_cache_get(&search_key(query));
     if hit.is_some() {

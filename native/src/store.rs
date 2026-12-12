@@ -1,4 +1,3 @@
-//! Durable state: SQLite, DPAPI vault, settings, run record, search cache.
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -42,7 +41,6 @@ pub const METRIC_LINE_MAX: usize = 120;
 
 static METRIC_LOG_PATH: OnceLock<Mutex<PathBuf>> = OnceLock::new();
 
-/// Point the file-only metric sink at a store directory.
 pub fn set_metric_log_dir(dir: &Path) {
     let slot = METRIC_LOG_PATH.get_or_init(|| Mutex::new(PathBuf::new()));
     let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
@@ -67,7 +65,6 @@ pub fn captured_metrics() -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Append a metric line to native.log only: no audit row, no DB mutex, no error to the caller.
 pub fn metric_log(line: &str) {
     let text: String = line.chars().take(METRIC_LINE_MAX).collect();
     #[cfg(test)]
@@ -142,8 +139,6 @@ fn db_err(e: rusqlite::Error) -> AppError {
     AppError::unknown(format!("sqlite: {e}"))
 }
 
-// DPAPI owns the output buffer; it must be released with LocalFree, not the Rust allocator.
-// Win32_System_Memory is not enabled on the windows crate, so the symbol is declared here.
 fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>> {
     unsafe {
         let input = CRYPT_INTEGER_BLOB {
@@ -190,10 +185,6 @@ fn push_pair(pairs: &mut Vec<(String, String)>, k: String, v: String) {
     }
 }
 
-/// A Netscape row is domain/flag/path/secure/expiry/name/value. Tabs or runs of
-/// spaces both separate fields: a clipboard round trip flattens the tabs. A
-/// space-separated row needs an integer expiry so a pasted name=value line is
-/// never mistaken for one.
 fn netscape_fields(line: &str) -> Option<Vec<String>> {
     let tabbed = line.contains('\t');
     let fields: Vec<String> = if tabbed {
@@ -276,7 +267,6 @@ pub fn normalize_cookie(raw: &str) -> String {
     let mut pairs: Vec<(String, String)> = Vec::new();
     for line in s.lines() {
         let mut line = line.trim();
-        // Netscape files mark HttpOnly rows with a data prefix, not a comment.
         if let Some(rest) = line.strip_prefix("#HttpOnly_") {
             line = rest.trim();
         }
@@ -464,7 +454,6 @@ fn normalize_query(q: &str) -> String {
         .join(" ")
 }
 
-/// A cookie file found on disk, with only non-secret shape flags attached.
 #[derive(Clone, Debug)]
 pub struct DetectedCookie {
     pub site: String,
@@ -597,13 +586,10 @@ fn scan_dirs(dirs: &[PathBuf]) -> Vec<DetectedCookie> {
     out
 }
 
-/// Finds plausible Spotify / YouTube Music cookie files on Desktop and Downloads.
-/// Values stay inside the returned records; nothing here writes them to the log.
 pub fn scan_disk_cookies() -> Vec<DetectedCookie> {
     scan_dirs(&disk_dirs())
 }
 
-/// Adopts a file the user picked, through a shared `Store` handle.
 pub fn adopt_cookie(store: &dyn model::Store, d: &DetectedCookie) -> Result<()> {
     store.vault_set(&d.site, &d.raw, &d.source)
 }
@@ -742,7 +728,6 @@ impl SqliteStore {
         self.blocked_hash(site).as_deref() == Some(hash)
     }
 
-    /// Puts a disk-detected cookie in the vault. Explicit user choice overrides a removal block.
     pub fn adopt_detected(&self, d: &DetectedCookie) -> Result<()> {
         if d.site != "sp" && d.site != "yt" {
             return Err(AppError::user("unknown cookie site"));
@@ -873,7 +858,6 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     write_atomic_with(path, bytes, |from, to| fs::rename(from, to))
 }
 
-/// Test seam: the commit step is injectable so a failed rename is drivable headlessly.
 pub fn write_atomic_with<F>(path: &Path, bytes: &[u8], commit: F) -> std::io::Result<()>
 where
     F: Fn(&Path, &Path) -> std::io::Result<()>,

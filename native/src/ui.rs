@@ -755,7 +755,6 @@ impl App {
             self.selected = Some(index);
             self.fetch_preview(index);
         }
-        // A demo seed is deliberately not persisted: a fresh process starts empty.
     }
 
     fn fetch_preview(&mut self, index: usize) {
@@ -1063,7 +1062,6 @@ impl App {
         self.save_state();
     }
 
-    /// A "Finished" claim needs terminal rows and proof that every created run is complete.
     fn finish_proof(&self) -> Option<logic::FinishHint> {
         if self.queue_running || self.view.live || self.queue.is_empty() {
             return None;
@@ -1097,7 +1095,6 @@ impl App {
         )
     }
 
-    /// Cancels any active engine run, drops the whole queue including the active row, and saves.
     fn clear_queue(&mut self) {
         if self.queue_running || self.active_index.is_some() {
             self.engine.cancel(self.run_id);
@@ -1404,8 +1401,6 @@ impl App {
         self.set_notice("Adopt undone", false);
     }
 
-    /// At most one clipboard read every 700ms while the sheet is open.
-    /// The force path is the headless test entry point.
     fn poll_clipboard(&mut self, ctx: Option<&egui::Context>, force: bool) {
         if !self.sheet_open {
             self.clipboard_last_poll = None;
@@ -3147,7 +3142,6 @@ impl App {
                 self.save_state();
             }
         }
-        // egui needs every TopBottomPanel before the CentralPanel or it paints over the centre.
         self.top_bar(ctx);
         if let Some(notice) = &self.notice {
             egui::TopBottomPanel::bottom("notice")

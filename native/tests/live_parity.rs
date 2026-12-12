@@ -1,7 +1,3 @@
-//! Live, keyless acceptance: real Spotify read + real YouTube Music search
-//! through the engine's production path, no cookie, no write. Ignored by default.
-//!
-//! Run: cargo test --test live_parity -- --ignored --nocapture
 
 use std::sync::Arc;
 use std::time::Instant;

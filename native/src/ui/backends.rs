@@ -86,8 +86,6 @@ fn writable(dir: &PathBuf) -> bool {
     }
 }
 
-// Clipboard is read on a timer while the sheet is open. Tests inject text
-// through this seam so no live clipboard is used as a fixture.
 #[cfg(test)]
 mod clipboard_test {
     use std::cell::RefCell;
