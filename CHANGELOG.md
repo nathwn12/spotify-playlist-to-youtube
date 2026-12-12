@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-12
+
+### Fixed
+
+- The Python backend version drifted: `backend.py` `APP_VERSION` still read 0.5.2 while the native `Cargo.toml`, `native/app.rc` and the changelog head were at 0.7.1, so `GET /health` and the page version label reported a stale version. `APP_VERSION` is aligned with the release version (0.7.2 in this release, together with `native/Cargo.toml`, the `app.rc` version block and the `sp2yt` entry in `Cargo.lock`). The same change added a License section to the README and the empty `[Unreleased]` heading this section replaces. Remaining 0.5.2 strings are historical (the [0.5.2] section below and the dated `native/BASELINE.md` snapshot).
+
+### Changed
+
+- Code comments and docstrings were purged from the Rust app under `native/` and from `backend.py`: 169 Rust line comments across 35 files and 41 comments and 1 docstring in `backend.py` were removed, with no preserved directives found to keep (`app.py` and `watchdog.py` were unchanged). This is an internal cleanup with no intended behaviour change: string literals were verified byte-identical before and after, and the acceptance and native gates were green on that change. No live transfer was run for it.
+
 ## [0.7.1] - 2026-12-04
 
 ### Changed
