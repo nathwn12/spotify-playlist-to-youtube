@@ -1,5 +1,3 @@
-//! The save path and the verify path must agree on what a cookie is; a lost
-//! state must name itself; a failed commit must never destroy the live file.
 
 use std::fs;
 use std::io;
@@ -36,7 +34,6 @@ impl Drop for Tmp {
     }
 }
 
-/// Three login rows, in both whitespace shapes a clipboard can produce.
 fn export(sep: &str) -> String {
     let rows = [
         (

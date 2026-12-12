@@ -1,5 +1,3 @@
-//! Compiles app.rc (icon + version info) with the Windows SDK rc.exe and links
-//! the result into the exe. A missing SDK is a warning, never a failed build.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

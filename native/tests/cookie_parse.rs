@@ -1,6 +1,3 @@
-//! Cookie paste and file-detection paths, driven through the public seams the UI calls:
-//! Store::vault_set for a paste and scan_disk_cookies for a picked/detected file.
-//! Values are never printed by these tests.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -41,7 +38,6 @@ fn row(domain: &str, name: &str, value: &str) -> String {
     format!("{domain} TRUE / FALSE 2147483647 {name} {value}")
 }
 
-/// The owner's export: the tabs were flattened to spaces by a clipboard round trip.
 fn owner_export() -> String {
     let mut s = String::from("# Netscape HTTP Cookie File\n");
     for (name, value) in [
@@ -62,7 +58,6 @@ fn owner_export() -> String {
     s
 }
 
-/// Runs the real disk detector against a private HOME so no ambient file can leak in.
 fn scan_from(raw: &str, filename: &str) -> Vec<DetectedCookie> {
     let _guard = HOME_LOCK.lock().unwrap();
     let t = Tmp::new("scan");

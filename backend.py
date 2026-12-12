@@ -43,7 +43,7 @@ HISTORY = []
 _HIST_LOCK = threading.Lock()
 _RUN_LOCK = threading.Lock()
 _RUN_COUNTER = [0]
-RUN_WAKE = threading.Event()  # set by /api/retry: ends a standby wait early
+RUN_WAKE = threading.Event()
 RUN = {
     "id": "",
     "seq": 0,
@@ -265,7 +265,7 @@ COOKIE_MAX_SIZE = 1024 * 1024
 YT_AUTH = ("SAPISID", "__Secure-3PAPISID", "__Secure-1PAPISID")
 SP_AUTH = ("sp_dc", "sp_key")
 _COOKIE_LOCK = threading.RLock()
-_COOKIE_HOOK = None  # test seam: hook(name) is called at every cookie-record read/write boundary
+_COOKIE_HOOK = None
 _STATE_MSG = {
     "connected": "Connected",
     "unverified": "Saved, not checked yet",
@@ -637,7 +637,7 @@ def _vault_load_adopt(scan: dict) -> dict:
         if not cur:
             site_state[site] = "none"
         elif entry.get("hash") != cookie_hash(cur):
-            site_state[site] = "unverified"  # the record describes some other value
+            site_state[site] = "unverified"
         elif st in ("expired", "junk"):
             out[site + "_cookie"] = ""
             site_state[site] = st
@@ -655,7 +655,7 @@ def vault_remove(which: str):
     with _COOKIE_LOCK:
         v = _vault_read()
         held = _decode(v, which)
-        _cookie_hook("remove")  # inside the section: a thread parked here already holds the lock
+        _cookie_hook("remove")
         v.pop(which, None)
         meta = v.get("_meta") if isinstance(v.get("_meta"), dict) else {}
         meta.pop(which, None)
@@ -664,7 +664,7 @@ def vault_remove(which: str):
         d = cookie_states()
         prev = d.get(which) or {}
         if not held and prev.get("state") == "removed" and prev.get("hash"):
-            return  # a second remove keeps the block on the value already removed
+            return
         d[which] = {
             "hash": cookie_hash(held) if held else "",
             "state": "removed",
@@ -732,13 +732,13 @@ def cookie_check(site: str, cookie: str, source: str = "") -> dict:
         held = _decode(_vault_read(), site)
         stray = bool(held) and cookie_hash(held) != cookie_hash(
             cookie
-        )  # a probe, not the stored value
+        )
         if (
             state in ("expired", "junk")
             and not stray
             and (not held or cookie_hash(held) == cookie_hash(cookie))
         ):
-            vault_remove(site)  # auto-reject only the value that failed
+            vault_remove(site)
         if not stray:
             _cookie_state_set(site, state, detail, src, cookie)
     return {"ok": state == "connected", "state": state, "msg": msg, "detail": detail}
@@ -951,7 +951,7 @@ def normalize_cookie(raw: str = "") -> str:
     for line in s.splitlines():
         line = line.strip()
         if line.startswith("#HttpOnly_"):
-            line = line[10:].strip()  # HttpOnly prefix is data, not a comment
+            line = line[10:].strip()
         if not line or line.startswith("#"):
             continue
         if line[:7].lower() == "cookie:":
@@ -1659,7 +1659,7 @@ def _romanize_ja(s: str) -> str:
             i += 2
             continue
         ch = s[i]
-        if ch in ("\u3063", "\u30c3"):  # small tsu: double the next consonant
+        if ch in ("\u3063", "\u30c3"):
             nxt = _JA_ROMAJI.get(s[i + 1 : i + 3]) or _JA_ROMAJI.get(s[i + 1 : i + 2]) or ""
             if nxt.startswith("ch"):
                 out.append("t")
@@ -1667,7 +1667,7 @@ def _romanize_ja(s: str) -> str:
                 out.append(nxt[0])
             i += 1
             continue
-        if ch == "\u30fc":  # long vowel mark: repeat the vowel
+        if ch == "\u30fc":
             last = out[-1] if out else ""
             if last and last[-1] in "aiueo":
                 out.append(last[-1])
@@ -2181,7 +2181,7 @@ def yt_match(title: str, artist: str = "", duration_ms: int = 0, album: str = ""
     }
 
 
-SECOND_SEARCH_MAX = 8  # skipped rows one run may search again, a hard cap
+SECOND_SEARCH_MAX = 8
 
 
 def _retryable_skip(text) -> bool:
@@ -2388,7 +2388,7 @@ def _settings_payload(cur: dict) -> dict:
 
 def clear_created(spotify_id: str = "") -> bool:
     if spotify_id:
-        created = load_created()  # RecordUnreadableError propagates: nothing is removed
+        created = load_created()
         if created.pop(spotify_id, None) is None:
             return True
         if not save_created(created):
@@ -2406,9 +2406,7 @@ def clear_created(spotify_id: str = "") -> bool:
 
 
 class RecordUnreadableError(RuntimeError):
-    """created.json exists but cannot be read or parsed. Distinct from an empty record:
-    a run that mistook this for "no record" would create a second playlist over the
-    record it could not read, and then overwrite it."""
+    pass
 
 
 class FatalAppendError(RuntimeError):
@@ -2532,12 +2530,12 @@ def yt_headers(yt_cookie: str) -> dict:
     }
 
 
-CREATE_INLINE_MAX = 50  # playlist/create carries at most this many videoIds inline
-TRANSFER_SLICE = 100  # source copies sent, then proved by one read-back, before the next slice
+CREATE_INLINE_MAX = 50
+TRANSFER_SLICE = 100
 PLAYLIST_PAGE_MAX = (
-    200  # browse pages per read: ~100-entry pages cover 20k tracks, well past the README's 5k
+    200
 )
-PLAYLIST_PAGE_TRIES = 2  # one retry per continuation page before the read is called short
+PLAYLIST_PAGE_TRIES = 2
 
 
 def _shelf(node):
@@ -2643,7 +2641,7 @@ def yt_playlist_read(plid: str, yt_cookie: str) -> dict:
             except Exception as e:
                 last = e
                 if not token:
-                    break  # nothing proven yet: the caller's retry loop owns the whole read
+                    break
                 if attempt < PLAYLIST_PAGE_TRIES - 1:
                     _pause(1.0)
         if j is None:
@@ -2672,7 +2670,7 @@ def yt_playlist_read(plid: str, yt_cookie: str) -> dict:
                     "why": f"item that is not an object after {len(out)} entries",
                 }
             if "continuationItemRenderer" in item:
-                continue  # the page marker, not a playlist row
+                continue
             mrl = item.get("musicResponsiveListItemRenderer")
             if not isinstance(mrl, dict):
                 shape = next(iter(item), "empty item")
@@ -2725,9 +2723,9 @@ def _is_transport_text(s: str) -> bool:
 
 
 STATUS_SUCCEEDED = "STATUS_SUCCEEDED"
-STATUS_DUPLICATE = "STATUS_DUPLICATE"  # a second copy of an id the playlist holds
+STATUS_DUPLICATE = "STATUS_DUPLICATE"
 STATUS_UNSURE = "STATUS_UNSURE"
-_FATAL_HTTP = ("400", "401", "403", "404")  # a verdict, not a hiccup
+_FATAL_HTTP = ("400", "401", "403", "404")
 _DUPLICATE_TOAST = "already in the playlist"
 
 
@@ -2773,7 +2771,7 @@ def yt_add_one(plid: str, vid: str, yt_cookie: str) -> str:
             code = getattr(e, "code", None)
             st = f"{type(e).__name__} {getattr(e, 'code', '')}".strip()
             if isinstance(code, int) and str(code) in _FATAL_HTTP:
-                return st, "", False  # a verdict: is_fatal_status reads the code
+                return st, "", False
             if _retryable_error(e) or _is_transport_text(st) or code is None:
                 return st, "", True
             return st, "", True
@@ -2791,7 +2789,7 @@ def yt_add_one(plid: str, vid: str, yt_cookie: str) -> str:
     return st
 
 
-COVER_MAX = 8 * 1024 * 1024  # playlist thumbnail bytes accepted for upload
+COVER_MAX = 8 * 1024 * 1024
 
 
 def yt_set_playlist_cover(plid: str, cover_url: str, yt_cookie: str = "") -> dict:
@@ -4381,9 +4379,9 @@ def yt_create_checked(
     )
 
 
-RUN_RETRY_MAX = 6  # retries per run: the budget is bounded by policy, not by luck
+RUN_RETRY_MAX = 6
 CONVERGE_MAX_PASSES = 2 * RUN_RETRY_MAX
-_RETRY_DELAYS = (30.0, 60.0, 120.0, 300.0, 600.0, 1200.0)  # 30s, 1m, 2m, 5m, 10m, 20m
+_RETRY_DELAYS = (30.0, 60.0, 120.0, 300.0, 600.0, 1200.0)
 _RETRY_CAP = 1200.0
 _RETRY_JITTER = 0.2
 
@@ -4464,16 +4462,16 @@ def _converge(
             intended, [int(p) for p in (unsure or []) if str(p).lstrip("-").isdigit()]
         )
     )
-    unresolved = set()  # unknown ids no COMPLETE read has accounted for
-    unsure_ids = []  # copies this run cannot resolve, in plan order, for the residual
-    short = 0  # reads that came back short while nothing was proven absent
-    passes = 0  # loop iterations, whatever they did: the outer bound
-    floor = max(0, int(floor or 0))  # entries this run's own evidence says must be there
-    prev_present = None  # the copy count the previous complete read held
-    prev_resolved = None  # plan copies the previous complete read accounted for
-    applied = False  # the last repair was accepted in full, and landed nowhere
-    stuck = 0  # passes whose complete read proved nothing new
-    fresh = False  # the repair's own complete read is the newest state of the playlist
+    unresolved = set()
+    unsure_ids = []
+    short = 0
+    passes = 0
+    floor = max(0, int(floor or 0))
+    prev_present = None
+    prev_resolved = None
+    applied = False
+    stuck = 0
+    fresh = False
 
     def resolve_unknowns(got):
         nonlocal frozen, unresolved
@@ -4622,7 +4620,7 @@ def _converge(
         need_pos = []
         blocked = []
         unsure_ids = []
-        present_copies = 0  # plan copies this read accounts for, whatever their slot
+        present_copies = 0
         for pos, v in enumerate(intended):
             if held.get(v, 0) > 0:
                 held[v] -= 1
@@ -4717,7 +4715,7 @@ def _converge(
             if stand_by(reason, need):
                 return finish("gaveup", reason, need)
             continue
-        stuck = 0  # the read changed: the stall counter starts over
+        stuck = 0
         run_set(state="repairing", attempt=attempt, reason=f"repairing {len(need)} tracks")
         blog("converge", f"{plid} entry={len(got)} absent={len(need)}")
         sent, sent_entries, sent_complete, sent_min = _append_verify(
@@ -4974,7 +4972,7 @@ def _transfer_thread(url, yt_cookie, title, privacy, run_id):
                 RUN["skipped"] = sum(1 for v in matched_ids if not v)
                 RUN["sent"] = RUN["matched"]
                 RUN["updated_at"] = time.time()
-        if plan is None:  # a resume replays its plan and matches nothing
+        if plan is None:
             with _RUN_LOCK:
                 if RUN.get("id") != run_id:
                     return
@@ -5446,17 +5444,17 @@ def _latest_incomplete():
 
 
 _LOOPBACK_NAMES = ("127.0.0.1", "localhost", "::1")
-_BLOCKED = set()  # (method, reason) already written to the log
+_BLOCKED = set()
 
 
 def _host_name(value: str) -> str:
     h = (value or "").strip().lower()
     if not h:
         return ""
-    if h.startswith("["):  # [::1]:8787
+    if h.startswith("["):
         end = h.find("]")
         h = h[1:end] if end != -1 else h[1:]
-    elif h.count(":") == 1:  # 127.0.0.1:8787
+    elif h.count(":") == 1:
         h = h.split(":", 1)[0]
     return h.rstrip(".")
 
@@ -5468,7 +5466,7 @@ def _origin_is_local(origin: str, port: int) -> bool:
     except ValueError:
         return False
     if parts.scheme not in ("http", "https"):
-        return False  # "null", file:, chrome-extension:, ...
+        return False
     if _host_name(parts.netloc) not in _LOOPBACK_NAMES:
         return False
     return (got or (443 if parts.scheme == "https" else 80)) == int(port)

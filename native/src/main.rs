@@ -22,9 +22,6 @@ pub(crate) fn log_line(line: &str) {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    // Never write to the process working directory: when the exe lives on the
-    // Desktop, CWD is the Desktop and the log would litter it. The store keeps
-    // its own ring-buffered copy beside the database; this is the debug trail.
     let path = queue_dir().join("sp2yt-debug.log");
     if let Ok(mut file) = std::fs::OpenOptions::new()
         .create(true)
@@ -38,7 +35,6 @@ pub(crate) fn log_line(line: &str) {
 pub(crate) fn open_url(url: &str) {
     #[cfg(windows)]
     {
-        // cmd's start treats its first quoted argument as the window title.
         let _ = Command::new("cmd").args(["/c", "start", "", url]).spawn();
     }
     #[cfg(not(windows))]

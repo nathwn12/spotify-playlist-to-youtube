@@ -241,8 +241,6 @@ async fn bench_070_protocol() {
         c: c.clone(),
     });
     let store = Arc::new(FakeStore::default());
-    // Provider pacing/network is NOT exercised here: pace is zero and both adapters are
-    // in-memory fakes. This fixture proves order/identity only; no wall-speed or 100x claim follows.
     let engine = Engine::new(store.clone(), yt.clone(), spotify);
     engine.set_pace(Duration::ZERO, Duration::ZERO, Duration::ZERO);
     engine

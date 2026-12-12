@@ -1,4 +1,3 @@
-// Ported from backend.py; the kana table and SequenceMatcher shape are upstream contracts.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::OnceLock;

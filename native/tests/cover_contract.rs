@@ -1,5 +1,3 @@
-//! Cover-upload contract: target selection, commit verdict, image guard, and
-//! the bounded 409 retry of the commit. No network and no image decoding.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
