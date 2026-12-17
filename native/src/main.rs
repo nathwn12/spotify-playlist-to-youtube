@@ -54,10 +54,6 @@ pub(crate) fn smoke_mode() -> bool {
     std::env::args().any(|arg| arg == "--smoke")
 }
 
-pub(crate) fn demo_mode() -> bool {
-    std::env::args().any(|arg| arg == "--demo")
-}
-
 fn queue_dir() -> PathBuf {
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)

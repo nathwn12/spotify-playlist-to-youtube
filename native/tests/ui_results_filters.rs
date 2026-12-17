@@ -23,9 +23,6 @@ pub(crate) fn read_text_file(_path: &Path) -> std::io::Result<String> {
 pub(crate) fn smoke_mode() -> bool {
     false
 }
-pub(crate) fn demo_mode() -> bool {
-    false
-}
 pub(crate) fn load_queue() -> Option<String> {
     None
 }

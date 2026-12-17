@@ -37,7 +37,6 @@ pub const DEFAULT_SIZE: (u32, u32) = (1024, 720);
 pub const MIN_SIZE: (u32, u32) = (860, 520);
 pub const MAX_VISIBLE_ROWS: usize = 40;
 const DESIGN_SIZE: (u32, u32) = DEFAULT_SIZE;
-const DEMO_URL: &str = "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M";
 
 const HEADING: rune::TextStyle = rune::TextStyle::new(19.0, 600.0);
 const STRONG: rune::TextStyle = rune::TextStyle::new(13.5, 600.0);
@@ -513,9 +512,6 @@ fn setup(s: &mut App, waker: Waker) {
     for index in preview_indices {
         s.fetch_preview(index);
     }
-    if crate::demo_mode() {
-        s.seed_demo(DEMO_URL);
-    }
     s.last_detection = Some(Instant::now());
     s.request_detection();
 }
@@ -890,6 +886,7 @@ impl App {
         self.cookie_status == CookieStatus::Verified(self.cookie_source.clone())
     }
 
+    #[cfg(test)]
     fn seed_demo(&mut self, url: &str) {
         if let Some(id) = logic::parse_spotify_id(url) {
             if let Some(index) = self.queue.iter().position(|item| item.id == id) {
