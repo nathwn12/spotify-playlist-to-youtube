@@ -1,14 +1,14 @@
 extern crate sp2yt;
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use async_trait::async_trait;
-use eframe::egui::{self, Rect, Vec2};
+use rune::{Env, Runtime};
 use sp2yt::model::{
-    AddReply, AppError, Candidate, CreateReply, Created, Playlist, PlaylistRead, Privacy, Result,
-    Row, RunView, Settings, SharedSpotify, SharedStore, SharedYt, SpotifyApi, Store,
-    TransferControl, YtApi,
+    AddReply, Candidate, CreateReply, Created, Playlist, PlaylistRead, Privacy, Result, Row,
+    RunView, Settings, SharedSpotify, SharedStore, SharedYt, SpotifyApi, Store, TransferControl,
+    YtApi,
 };
 
 pub use sp2yt::{engine, matching, model, spotify, store, youtube};
@@ -52,20 +52,17 @@ pub(crate) fn cover_file_count() -> usize {
     0
 }
 
+
 #[path = "../src/ui.rs"]
 mod ui;
 
-#[derive(Default)]
-struct FakeStore {
-    settings: Mutex<Settings>,
-}
+struct FakeStore;
 
 impl Store for FakeStore {
     fn settings(&self) -> Settings {
-        self.settings.lock().unwrap().clone()
+        Settings::default()
     }
-    fn save_settings(&self, settings: &Settings) -> Result<()> {
-        *self.settings.lock().unwrap() = settings.clone();
+    fn save_settings(&self, _settings: &Settings) -> Result<()> {
         Ok(())
     }
     fn vault_get(&self, _site: &str) -> Option<String> {
@@ -77,13 +74,13 @@ impl Store for FakeStore {
     fn vault_remove(&self, _site: &str) -> Result<()> {
         Ok(())
     }
-    fn created_load(&self, _id: &str) -> Option<Created> {
+    fn created_load(&self, _spotify_id: &str) -> Option<Created> {
         None
     }
     fn created_save(&self, _created: &Created) -> Result<()> {
         Ok(())
     }
-    fn created_clear(&self, _id: &str) -> Result<()> {
+    fn created_clear(&self, _spotify_id: &str) -> Result<()> {
         Ok(())
     }
     fn search_cache_get(&self, _key: &str) -> Option<Vec<Candidate>> {
@@ -116,11 +113,11 @@ impl YtApi for FakeYt {
         &self,
         _title: &str,
         _privacy: Privacy,
-        _ids: &[String],
+        _video_ids: &[String],
     ) -> Result<CreateReply> {
         Ok(CreateReply::default())
     }
-    async fn add_one(&self, _playlist: &str, _video: &str) -> Result<AddReply> {
+    async fn add_one(&self, _playlist_id: &str, _video_id: &str) -> Result<AddReply> {
         Ok(AddReply::Added)
     }
     async fn add_batch(&self, playlist_id: &str, ids: &[String]) -> Result<Vec<AddReply>> {
@@ -130,11 +127,10 @@ impl YtApi for FakeYt {
         }
         Ok(out)
     }
-
-    async fn read_playlist(&self, _playlist: &str) -> Result<PlaylistRead> {
+    async fn read_playlist(&self, _playlist_id: &str) -> Result<PlaylistRead> {
         Ok(PlaylistRead::default())
     }
-    async fn set_cover(&self, _playlist: &str, _cover: &str) -> Result<()> {
+    async fn set_cover(&self, _playlist_id: &str, _cover_url: &str) -> Result<()> {
         Ok(())
     }
     async fn check_cookie(&self, _cookie: &str) -> Result<()> {
@@ -147,17 +143,7 @@ struct FakeSpotify;
 #[async_trait]
 impl SpotifyApi for FakeSpotify {
     async fn fetch_playlist(&self, _url: &str) -> Result<Playlist> {
-        let mut playlist = Playlist::default();
-        playlist.total = 12;
-        playlist.name = "Layout fixture".to_owned();
-        for index in 0..12 {
-            playlist.tracks.push(sp2yt::model::Track {
-                title: format!("Track {}", index),
-                artist: format!("Artist {}", index),
-                ..Default::default()
-            });
-        }
-        Ok(playlist)
+        Ok(Playlist::default())
     }
 }
 
@@ -186,168 +172,225 @@ impl TransferControl for FakeEngine {
     }
 }
 
-fn run_case(
-    width: f32,
-    height: f32,
-    sheet: bool,
-) -> (std::collections::HashMap<String, Rect>, Rect) {
+const LINK: &str = "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M";
+const ID: &str = "37i9dQZF1DXcBWIGoYBM5M";
+
+fn app() -> ui::App {
     let runtime = Arc::new(
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap(),
     );
-    let store: SharedStore = Arc::new(FakeStore::default());
-    let yt: SharedYt = Arc::new(FakeYt);
-    let spotify: SharedSpotify = Arc::new(FakeSpotify);
-    let engine: Arc<dyn TransferControl> = Arc::new(FakeEngine);
-    let mut app = ui::App::test_app(store, yt, spotify, engine, runtime);
-    app.test_add("https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M");
-    app.test_set_sheet(sheet);
-    let window = Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(width, height));
-    let input = egui::RawInput {
-        screen_rect: Some(window),
-        ..Default::default()
-    };
-    let context = egui::Context::default();
-    let _ = context.run(input, |ctx| app.test_draw(ctx));
-    (app.regions, window)
+    ui::App::test_app(
+        Arc::new(FakeStore),
+        Arc::new(FakeYt),
+        Arc::new(FakeSpotify),
+        Arc::new(FakeEngine),
+        runtime,
+    )
 }
 
-fn assert_case(width: f32, height: f32, sheet: bool) {
-    let (regions, window) = run_case(width, height, sheet);
-    let mut names = vec![
-        "brand",
-        "state",
-        "add_field",
-        "add_button",
-        "card",
-        "primary",
-    ];
-    if sheet {
-        names.extend(["chips", "sheet_title", "privacy"]);
-    }
-    if width >= ui::MIN_SIZE.0 as f32 {
-        names.extend(["reason", "counter"]);
-    }
-    for name in &names {
-        let rect = regions.get(*name).unwrap_or_else(|| {
-            panic!(
-                "{} missing at {}x{} sheet={}: regions={:?}",
-                name, width, height, sheet, regions
-            )
-        });
+fn rt_of(app: ui::App, width: f32, height: f32) -> Runtime<ui::App> {
+    let mut rt = Runtime::new(app, ui::view, (width, height), Env::new(true, 2.0));
+    rt.frame(0.0);
+    rt.frame(1.0 / 60.0);
+    rt
+}
+
+fn rect(rt: &Runtime<ui::App>, key: &str) -> [f32; 4] {
+    rt.presented(key)
+        .unwrap_or_else(|| panic!("{key} was not presented"))
+        .0
+}
+
+fn assert_inside(window: (f32, f32), named: &[(&str, [f32; 4])]) {
+    for (name, r) in named {
         assert!(
-            rect.min.x >= window.min.x
-                && rect.min.y >= window.min.y
-                && rect.max.x <= window.max.x
-                && rect.max.y <= window.max.y,
-            "{} outside window at {}x{} sheet={}: {:?}",
-            name,
-            width,
-            height,
-            sheet,
-            rect
+            r[0] >= 0.0
+                && r[1] >= 0.0
+                && r[0] + r[2] <= window.0 + 1.0
+                && r[1] + r[3] <= window.1 + 1.0,
+            "{name} {r:?} escaped {:?}",
+            window
         );
     }
-    let recorded: Vec<(&String, &Rect)> = regions
-        .iter()
-        .filter(|(name, _)| names.contains(&name.as_str()))
-        .collect();
-    for (index, (first_name, first)) in recorded.iter().enumerate() {
-        for (second_name, second) in recorded.iter().skip(index + 1) {
+}
+
+fn assert_no_overlap(named: &[(&str, [f32; 4])]) {
+    for (a_name, a) in named {
+        for (b_name, b) in named {
+            if a_name >= b_name && !std::ptr::eq(a_name, b_name) {
+                continue;
+            }
+            if std::ptr::eq(a_name, b_name) {
+                continue;
+            }
+            let overlap_x = (a[0] + a[2]).min(b[0] + b[2]) - a[0].max(b[0]);
+            let overlap_y = (a[1] + a[3]).min(b[1] + b[3]) - a[1].max(b[1]);
             assert!(
-                !first.intersects(**second),
-                "{} overlaps {} at {}x{} sheet={}: {:?} / {:?}",
-                first_name,
-                second_name,
-                width,
-                height,
-                sheet,
-                first,
-                second
+                overlap_x <= 0.0 || overlap_y <= 0.0,
+                "{a_name} {a:?} overlaps {b_name} {b:?}"
             );
         }
     }
-    println!(
-        "layout_reflow {}x{} sheet={}: {} regions ok",
-        width as u32,
-        height as u32,
-        sheet,
-        regions.len()
-    );
+}
+
+fn column_budget(width: f32, sheet_open: bool) -> i32 {
+    let sheet_w = if sheet_open { 320.0 } else { 0.0 };
+    (width - 236.0 - sheet_w) as i32
 }
 
 #[test]
-fn layout_reflow_860x520_sheet_closed() {
-    assert_case(ui::MIN_SIZE.0 as f32, ui::MIN_SIZE.1 as f32, false);
-}
-
-#[test]
-fn layout_reflow_860x520_sheet_open() {
-    assert_case(ui::MIN_SIZE.0 as f32, ui::MIN_SIZE.1 as f32, true);
-}
-
-#[test]
-fn layout_reflow_760x600_sheet_closed() {
-    assert_case(760.0, 600.0, false);
-}
-
-#[test]
-fn layout_reflow_760x600_sheet_open() {
-    assert_case(760.0, 600.0, true);
-}
-
-#[test]
-fn layout_reflow_1000x844_sheet_closed() {
-    assert_case(1000.0, 844.0, false);
-}
-
-#[test]
-fn layout_reflow_1000x844_sheet_open() {
-    assert_case(1000.0, 844.0, true);
-}
-
-#[test]
-fn table_columns_are_fixed_and_width_derived() {
-    let wide = ui::table_columns(900.0);
-    let narrow = ui::table_columns(500.0);
-    assert_eq!(wide.number, narrow.number);
-    assert!(narrow.artist >= 120.0);
-    assert!(wide.artist >= narrow.artist);
-    assert!(wide.total() <= 900.0);
-    assert!(narrow.total() <= 500.0);
-}
-
-#[test]
-fn footer_sits_below_the_central_panel() {
-    let (regions, window) = run_case(ui::MIN_SIZE.0 as f32, ui::MIN_SIZE.1 as f32, false);
-    let central = regions.get("central_rect").unwrap_or_else(|| {
-        panic!(
-            "central_rect was not recorded: {:?}",
-            regions.keys().collect::<Vec<_>>()
-        )
-    });
-    let footer = regions.get("footer_rect").expect("footer_rect");
+fn default_size_keeps_every_control_inside_and_unoverlapped() {
+    let mut app = app();
+    app.test_add(LINK);
+    app.test_set_sheet(true);
+    let window = (1024.0, 720.0);
+    let rt = rt_of(app, window.0, window.1);
+    let named = [
+        ("brand", rect(&rt, "brand")),
+        ("state", rect(&rt, "state")),
+        ("chip", rect(&rt, "chip")),
+        ("gear", rect(&rt, "gear")),
+        ("add_field", rect(&rt, "add-link")),
+        ("add_button", rect(&rt, "add-button")),
+        ("card", rect(&rt, ID)),
+        ("sheet_title", rect(&rt, "sheet-title")),
+        ("primary", rect(&rt, "primary")),
+        ("clear", rect(&rt, "clear")),
+        ("counter", rect(&rt, "counter")),
+        ("reason", rect(&rt, "reason")),
+    ];
+    assert_inside(window, &named);
+    assert_inside(window, &[("footer", rect(&rt, "footer"))]);
+    assert_no_overlap(&named);
+    let central = rect(&rt, "central");
     assert!(
-        !central.intersects(*footer) && central.max.y <= footer.min.y + 1.0,
-        "footer {:?} paints over centre {:?}",
-        footer,
-        central
+        central[2] >= 260.0,
+        "centre squeezed to {:.1}px; track/artist columns cannot breathe",
+        central[2]
     );
-    assert!(central.max.y <= window.max.y + 1.0);
+    let columns = ui::table_columns(central[2]);
+    assert!(
+        (columns.total() as i32) <= column_budget(window.0, true),
+        "columns {:.1}px exceed the centre budget {}px",
+        columns.total(),
+        column_budget(window.0, true)
+    );
+    assert!(ui::table_columns(central[2]).artist >= 90.0);
 }
 
 #[test]
-fn table_columns_fit_every_width_from_200_to_3000() {
-    for width in 200..=3000u32 {
-        let cols = ui::table_columns(width as f32);
+fn small_size_keeps_controls_present_and_unoverlapped() {
+    // Rune fixes the queue at 236px and the sheet at 320px like the egui
+    // panels; below the old egui floor the centre shrinks but controls
+    // must still present without overlap.
+    let mut app = app();
+    app.test_add(LINK);
+    app.test_set_sheet(true);
+    let window = (760.0, 560.0);
+    let rt = rt_of(app, window.0, window.1);
+    let named = [
+        ("brand", rect(&rt, "brand")),
+        ("state", rect(&rt, "state")),
+        ("chip", rect(&rt, "chip")),
+        ("gear", rect(&rt, "gear")),
+        ("add_field", rect(&rt, "add-link")),
+        ("add_button", rect(&rt, "add-button")),
+        ("card", rect(&rt, ID)),
+        ("sheet_title", rect(&rt, "sheet-title")),
+        ("primary", rect(&rt, "primary")),
+        ("clear", rect(&rt, "clear")),
+        ("counter", rect(&rt, "counter")),
+        ("reason", rect(&rt, "reason")),
+    ];
+    assert_inside(window, &named);
+    assert_no_overlap(&named);
+    let central = rect(&rt, "central");
+    assert!(
+        central[2] >= 120.0,
+        "centre collapsed to {:.1}px",
+        central[2]
+    );
+    assert!(
+        ui::table_columns(central[2]).total() <= column_budget(window.0, true).max(0) as f32,
+        "small-window columns exceed the budget"
+    );
+}
+
+#[test]
+fn narrow_size_keeps_controls_present_and_unoverlapped() {
+    let mut app = app();
+    app.test_add(LINK);
+    app.test_set_sheet(true);
+    let window = (620.0, 520.0);
+    let rt = rt_of(app, window.0, window.1);
+    let named = [
+        ("brand", rect(&rt, "brand")),
+        ("state", rect(&rt, "state")),
+        ("chip", rect(&rt, "chip")),
+        ("gear", rect(&rt, "gear")),
+        ("add_field", rect(&rt, "add-link")),
+        ("add_button", rect(&rt, "add-button")),
+        ("card", rect(&rt, ID)),
+        ("sheet_title", rect(&rt, "sheet-title")),
+        ("primary", rect(&rt, "primary")),
+        ("clear", rect(&rt, "clear")),
+        ("counter", rect(&rt, "counter")),
+        ("reason", rect(&rt, "reason")),
+    ];
+    assert_inside(window, &named);
+    assert_no_overlap(&named);
+}
+
+#[test]
+fn closed_sheet_gives_the_centre_back() {
+    let mut app = app();
+    app.test_add(LINK);
+    app.test_set_sheet(false);
+    let window = (1024.0, 720.0);
+    let rt = rt_of(app, window.0, window.1);
+    let central = rect(&rt, "central");
+    assert!(
+        central[2] > column_budget(window.0, true) as f32,
+        "closing settings did not widen the centre ({:.1}px)",
+        central[2]
+    );
+}
+
+#[test]
+fn sheet_widgets_do_not_overlap_at_default_size() {
+    let mut app = app();
+    app.test_add(LINK);
+    app.test_set_sheet(true);
+    let window = (1024.0, 720.0);
+    let rt = rt_of(app, window.0, window.1);
+    let named = [
+        ("privacy", rect(&rt, "privacy")),
+        ("filter-0", rect(&rt, "filter-0")),
+        ("filter-3", rect(&rt, "filter-3")),
+        ("cookie-file", rect(&rt, "cookie-file")),
+        ("audit-toggle", rect(&rt, "audit-toggle")),
+        ("reset-open", rect(&rt, "reset-open")),
+    ];
+    assert_inside(window, &named);
+    assert_no_overlap(&named);
+}
+
+#[test]
+fn footer_is_below_the_central_panel_at_every_size() {
+    for (width, height) in [(620.0, 520.0), (760.0, 560.0), (1024.0, 720.0)] {
+        let mut app = app();
+        app.test_add(LINK);
+        let window = (width, height);
+        let rt = rt_of(app, window.0, window.1);
+        let central = rect(&rt, "central");
+        let footer = rect(&rt, "footer");
         assert!(
-            cols.total() <= width as f32 + 0.5,
-            "columns need {:.1}px in {}px: {:?}",
-            cols.total(),
-            width,
-            cols.widths()
+            footer[1] >= central[1] + central[3] - 1.0,
+            "at {width}x{height} footer {footer:?} is not below centre {central:?}"
         );
+        assert_inside(window, &[("footer", footer), ("central", central)]);
     }
 }

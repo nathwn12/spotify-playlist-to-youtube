@@ -3,17 +3,18 @@ use std::io::Cursor;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 
-use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
 use image::ImageFormat;
+use rune::{Pixels, Waker};
 use sha1::Digest;
 
 pub struct Covers {
-    textures: HashMap<String, TextureHandle>,
+    textures: HashMap<String, Pixels>,
     accents: HashMap<String, [u8; 3]>,
     pending: std::collections::HashSet<String>,
     replies: Receiver<CoverReply>,
     tx: Sender<CoverReply>,
     rt: Arc<tokio::runtime::Runtime>,
+    waker: Option<Waker>,
 }
 
 enum CoverReply {
@@ -44,6 +45,12 @@ fn decode(png: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
     Some((scaled.into_raw(), width, height))
 }
 
+fn to_pixels(pixels: &[u8], width: u32, height: u32) -> Pixels {
+    let texture = Pixels::new();
+    texture.set(width, height, pixels.to_vec());
+    texture
+}
+
 impl Covers {
     pub fn new(rt: Arc<tokio::runtime::Runtime>) -> Self {
         let (tx, replies) = mpsc::channel();
@@ -54,10 +61,15 @@ impl Covers {
             replies,
             tx,
             rt,
+            waker: None,
         }
     }
 
-    pub fn preload(&mut self, ctx: &egui::Context, url: &str) {
+    pub fn set_waker(&mut self, waker: Waker) {
+        self.waker = Some(waker);
+    }
+
+    pub fn preload(&mut self, url: &str) {
         if self.textures.contains_key(url) || url.is_empty() {
             return;
         }
@@ -69,10 +81,7 @@ impl Covers {
             let accent = crate::load_accent(&name).unwrap_or_else(|| {
                 crate::ui::logic::accent_from_pixels(&pixels, width as usize, height as usize)
             });
-            let image =
-                ColorImage::from_rgba_unmultiplied([width as usize, height as usize], &pixels);
-            let texture = ctx.load_texture(url, image, TextureOptions::LINEAR);
-            self.textures.insert(url.to_owned(), texture);
+            self.textures.insert(url.to_owned(), to_pixels(&pixels, width, height));
             self.accents.insert(url.to_owned(), accent);
         }
     }
@@ -86,6 +95,7 @@ impl Covers {
         let fallback = target.clone();
         let fetch_url = url.to_owned();
         let tx = self.tx.clone();
+        let wake = self.waker.clone();
         self.rt.spawn(async move {
             let result = async {
                 let response = reqwest::get(&fetch_url).await.map_err(|e| e.to_string())?;
@@ -112,10 +122,14 @@ impl Covers {
             }
             .await;
             let _ = tx.send(result.unwrap_or(CoverReply::Failed { url: fallback }));
+            if let Some(w) = wake {
+                w();
+            }
         });
     }
 
-    pub fn poll(&mut self, ctx: &egui::Context) {
+    pub fn poll(&mut self) -> bool {
+        let mut changed = false;
         while let Ok(reply) = self.replies.try_recv() {
             match reply {
                 CoverReply::Ready {
@@ -126,14 +140,9 @@ impl Covers {
                     accent,
                 } => {
                     self.pending.remove(&url);
-                    let image = ColorImage::from_rgba_unmultiplied(
-                        [width as usize, height as usize],
-                        &pixels,
-                    );
-                    let texture = ctx.load_texture(&url, image, TextureOptions::LINEAR);
                     self.accents.insert(url.clone(), accent);
-                    self.textures.insert(url, texture);
-                    ctx.request_repaint();
+                    self.textures.insert(url, to_pixels(&pixels, width, height));
+                    changed = true;
                 }
                 CoverReply::Failed { url } => {
                     self.pending.remove(&url);
@@ -147,22 +156,18 @@ impl Covers {
                                     height as usize,
                                 )
                             });
-                            let image = ColorImage::from_rgba_unmultiplied(
-                                [width as usize, height as usize],
-                                &pixels,
-                            );
-                            let texture = ctx.load_texture(&url, image, TextureOptions::LINEAR);
                             self.accents.insert(url.clone(), accent);
-                            self.textures.insert(url, texture);
-                            ctx.request_repaint();
+                            self.textures.insert(url, to_pixels(&pixels, width, height));
+                            changed = true;
                         }
                     }
                 }
             }
         }
+        changed
     }
 
-    pub fn texture(&self, url: &str) -> Option<&TextureHandle> {
+    pub fn texture(&self, url: &str) -> Option<&Pixels> {
         self.textures.get(url)
     }
 

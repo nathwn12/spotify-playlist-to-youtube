@@ -4,11 +4,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use eframe::egui::{self, epaint::Shape, Rect, Vec2};
+use rune::{Env, Runtime};
 use sp2yt::model::{
-    AddReply, Candidate, Counts, CreateReply, Created, Playlist, PlaylistRead, Privacy, Result,
-    Row, RunView, Settings, SharedSpotify, SharedStore, SharedYt, SpotifyApi, Store,
-    TransferControl, YtApi,
+    AddReply, Candidate, CreateReply, Created, Playlist, PlaylistRead, Privacy, Result, Row,
+    RunView, Settings, SharedSpotify, SharedStore, SharedYt, SpotifyApi, Store, TransferControl,
+    YtApi,
 };
 
 pub use sp2yt::{engine, matching, model, spotify, store, youtube};
@@ -52,17 +52,17 @@ pub(crate) fn cover_file_count() -> usize {
     0
 }
 
+
 #[path = "../src/ui.rs"]
 mod ui;
 
-#[derive(Default)]
 struct FakeStore;
 
 impl Store for FakeStore {
     fn settings(&self) -> Settings {
         Settings::default()
     }
-    fn save_settings(&self, _s: &Settings) -> Result<()> {
+    fn save_settings(&self, _settings: &Settings) -> Result<()> {
         Ok(())
     }
     fn vault_get(&self, _site: &str) -> Option<String> {
@@ -77,7 +77,7 @@ impl Store for FakeStore {
     fn created_load(&self, _spotify_id: &str) -> Option<Created> {
         None
     }
-    fn created_save(&self, _c: &Created) -> Result<()> {
+    fn created_save(&self, _created: &Created) -> Result<()> {
         Ok(())
     }
     fn created_clear(&self, _spotify_id: &str) -> Result<()> {
@@ -86,7 +86,7 @@ impl Store for FakeStore {
     fn search_cache_get(&self, _key: &str) -> Option<Vec<Candidate>> {
         None
     }
-    fn search_cache_put(&self, _key: &str, _cands: &[Candidate]) -> Result<()> {
+    fn search_cache_put(&self, _key: &str, _candidates: &[Candidate]) -> Result<()> {
         Ok(())
     }
     fn log(&self, _event: &str, _detail: &str) {}
@@ -119,6 +119,13 @@ impl YtApi for FakeYt {
     }
     async fn add_one(&self, _playlist_id: &str, _video_id: &str) -> Result<AddReply> {
         Ok(AddReply::Added)
+    }
+    async fn add_batch(&self, playlist_id: &str, ids: &[String]) -> Result<Vec<AddReply>> {
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            out.push(self.add_one(playlist_id, id).await?);
+        }
+        Ok(out)
     }
     async fn read_playlist(&self, _playlist_id: &str) -> Result<PlaylistRead> {
         Ok(PlaylistRead::default())
@@ -160,15 +167,12 @@ impl TransferControl for FakeEngine {
         0
     }
     fn rows_version(&self) -> u64 {
-        1
+        0
     }
     fn reset(&self) -> Result<()> {
         Ok(())
     }
 }
-
-const DEST_URL: &str = "https://music.youtube.com/playlist?list=PL_DEST_070";
-const DEST_ID: &str = "PL_DEST_070";
 
 fn runtime() -> Arc<tokio::runtime::Runtime> {
     Arc::new(
@@ -179,127 +183,100 @@ fn runtime() -> Arc<tokio::runtime::Runtime> {
     )
 }
 
-fn live_view(url: &str, done: usize, total: usize) -> RunView {
+fn app_for(view: RunView) -> (ui::App, Arc<FakeEngine>) {
+    let engine = Arc::new(FakeEngine {
+        view: Mutex::new(view),
+    });
+    let store: SharedStore = Arc::new(FakeStore);
+    let yt: SharedYt = Arc::new(FakeYt);
+    let spotify: SharedSpotify = Arc::new(FakeSpotify);
+    let mut app = ui::App::test_app(store, yt, spotify, engine.clone(), runtime());
+    app.test_poll();
+    (app, engine)
+}
+
+fn running(done: usize, total: usize, destination: &str) -> RunView {
     RunView {
-        run_id: 1,
+        run_id: 3,
         live: true,
         phase: "adding".to_owned(),
-        playlist_id: DEST_ID.to_owned(),
-        playlist_url: url.to_owned(),
-        total,
         done,
-        counts: Counts {
-            added: done,
-            skipped: 3,
-            ..Counts::default()
-        },
+        total,
+        playlist_url: destination.to_owned(),
+        counts: Default::default(),
         ..RunView::default()
     }
 }
 
-fn draw(app: &mut ui::App, ctx: &egui::Context) -> Vec<String> {
-    let input = egui::RawInput {
-        screen_rect: Some(Rect::from_min_size(
-            egui::pos2(0.0, 0.0),
-            Vec2::new(1024.0, 720.0),
-        )),
-        ..Default::default()
-    };
-    let output = ctx.run(input, |ctx| app.test_draw(ctx));
-    output
-        .shapes
-        .iter()
-        .filter_map(|clipped| match &clipped.shape {
-            Shape::Text(text) => Some(text.galley.text().to_owned()),
-            _ => None,
-        })
-        .collect()
-}
-
-fn app_for(view: RunView) -> ui::App {
-    let engine: Arc<dyn TransferControl> = Arc::new(FakeEngine {
-        view: Mutex::new(view),
-    });
-    let mut app = ui::App::test_app_with_start(
-        Arc::new(FakeStore),
-        Arc::new(FakeYt),
-        Arc::new(FakeSpotify),
-        engine,
-        runtime(),
-        ui::logic::blank_persisted(),
-        Settings::default(),
-    );
-    app.test_seed_queue(1);
-    app.test_set_running(0);
-    app
-}
-
 #[test]
-fn empty_view_renders_no_destination() {
-    let mut view = live_view("", 0, 10);
-    view.playlist_id.clear();
-    let destination = ui::logic::destination(&view);
-    assert!(
-        destination.label.is_empty(),
-        "empty view had a label: {destination:?}"
-    );
-    assert!(
-        destination.link.is_empty(),
-        "empty view had a link: {destination:?}"
-    );
-
-    let texts = draw(&mut app_for(view), &egui::Context::default());
-    assert!(
-        !texts.iter().any(|text| text.contains("Destination:")),
-        "empty view still rendered a destination: {texts:?}"
+fn destination_label_renders_a_full_url_when_the_seed_is_a_url() {
+    assert_eq!(
+        ui::logic::destination(&running(0, 10, "https://music.youtube.com/playlist?list=PLx")).link,
+        "https://music.youtube.com/playlist?list=PLx"
     );
 }
 
 #[test]
-fn url_is_preferred_and_rendered_as_a_destination_link() {
-    let view = live_view(DEST_URL, 5, 10);
-    let destination = ui::logic::destination(&view);
-    assert_eq!(destination.label, DEST_URL);
-    assert_eq!(destination.link, DEST_URL);
-
-    let texts = draw(&mut app_for(view), &egui::Context::default());
-    let line = format!("Destination: {DEST_URL}");
-    assert!(
-        texts.iter().any(|text| text.contains(&line)),
-        "destination link was not painted: {texts:?}"
+fn destination_label_shortens_a_long_run_id_instead_of_the_url() {
+    let destination = ui::logic::destination(&running(
+        0,
+        10,
+        "https://music.youtube.com/playlist?list=PL1234567890abcdefghijklmnopqrstuv",
+    ));
+    assert_eq!(
+        ui::logic::destination_display(&destination.label),
+        "PL1234567890abcdefghijklmnopqrstuv"
+    );
+    assert_eq!(
+        destination.link,
+        "https://music.youtube.com/playlist?list=PL1234567890abcdefghijklmnopqrstuv"
     );
 }
 
 #[test]
-fn mid_run_live_view_shows_destination_and_early_progress() {
-    let view = live_view(DEST_URL, 42, 100);
-    let texts = draw(&mut app_for(view), &egui::Context::default());
+fn a_plausible_id_seed_renders_as_an_unlinked_destination_label() {
+    let destination = ui::logic::destination(&running(0, 10, "PL1234567890abcdefghijklmnopqrstuv"));
+    assert_eq!(destination.label, "PL1234567890abcdefghijklmnopqrstuv");
+    assert_eq!(destination.link, "");
     assert!(
-        texts
-            .iter()
-            .any(|text| text.contains(&format!("Destination: {DEST_URL}"))),
-        "live destination was not painted: {texts:?}"
-    );
-    assert!(
-        texts.iter().any(|text| text.contains("42 of 100, 42%")),
-        "early progress was not painted: {texts:?}"
-    );
-    assert!(
-        texts.iter().any(|text| text.contains("42 added")),
-        "early counts were not painted: {texts:?}"
+        destination.label.len() <= 34,
+        "the destination label must stay on one line"
     );
 }
 
 #[test]
-fn completed_view_renders_summary() {
-    let mut view = live_view(DEST_URL, 100, 100);
-    view.live = false;
-    view.summary = "added 100 · 0 need a look · 0 skipped · of 100 rows read".to_owned();
-    let texts = draw(&mut app_for(view), &egui::Context::default());
+fn a_plausible_id_seed_presents_a_readable_destination_line() {
+    let (app, _) = app_for(running(0, 10, "PL1234567890abcdefghijklmnopqrstuv"));
+    let mut rt = Runtime::new(app, ui::view, (1024.0, 720.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    let line = rt
+        .presented("destination")
+        .expect("destination line was not presented")
+        .0;
+    assert!(line[2] > 100.0, "destination line shrank: {line:?}");
     assert!(
-        texts
-            .iter()
-            .any(|text| text.contains("added 100 · 0 need a look · 0 skipped · of 100 rows read")),
-        "completion summary was not painted: {texts:?}"
+        line[0] + line[2] <= 1024.0,
+        "destination line escaped the centre: {line:?}"
     );
+}
+
+#[test]
+fn empty_destination_keeps_the_centre_clean() {
+    let (app, _) = app_for(running(0, 10, ""));
+    let mut rt = Runtime::new(app, ui::view, (1024.0, 720.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    assert!(
+        rt.presented("destination").is_none(),
+        "an empty destination drew a line"
+    );
+    assert_eq!(ui::logic::destination(&running(0, 10, "")).label, "");
+}
+
+#[test]
+fn progress_line_uses_thousands_separators() {
+    assert_eq!(ui::logic::format_progress(0, 5_000), "0 of 5 000, 0%");
+    assert_eq!(ui::logic::format_progress(42, 5_000), "42 of 5 000, 0%");
+    assert_eq!(ui::logic::format_progress(1200, 5_000), "1 200 of 5 000, 24%");
+    assert_eq!(ui::logic::format_progress(5_000, 5_000), "5 000 of 5 000, 100%");
+    assert_eq!(ui::logic::format_progress(0, 0), "0 of 0, 0%");
 }

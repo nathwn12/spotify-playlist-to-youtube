@@ -13,8 +13,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-fn main() -> eframe::Result<()> {
-    ui::run()
+fn main() {
+    if let Err(error) = ui::run() {
+        eprintln!("sp2yt failed to start: {error}");
+        std::process::exit(1);
+    }
 }
 
 pub(crate) fn log_line(line: &str) {

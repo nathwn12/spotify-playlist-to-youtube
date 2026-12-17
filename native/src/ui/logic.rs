@@ -1,7 +1,7 @@
 use std::ops::Range;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use eframe::egui::{Color32, Key, Modifiers};
+use rune::{Color, Key, Mods};
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 
@@ -128,6 +128,15 @@ pub fn destination(view: &RunView) -> Destination {
     }
 }
 
+pub fn destination_display(value: &str) -> String {
+    if let Some(start) = value.find("list=") {
+        let id = &value[start + "list=".len()..];
+        let id = id.split(['&', '#']).next().unwrap_or(id);
+        return id.to_owned();
+    }
+    truncate(value, 48)
+}
+
 pub fn group_digits(n: usize) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
@@ -245,34 +254,42 @@ pub enum KeyAction {
     Cancel,
 }
 
-pub fn map_key(key: Key, mods: Modifiers, typing: bool) -> Option<KeyAction> {
-    if mods.ctrl || mods.command || mods.mac_cmd {
-        return (key == Key::Enter && !mods.alt).then_some(KeyAction::Start);
+pub fn map_key(key: &Key, mods: Mods, typing: bool) -> Option<KeyAction> {
+    if mods.cmd || mods.ctrl {
+        return (matches!(key, Key::Enter) && !mods.alt).then_some(KeyAction::Start);
     }
-    if key == Key::Escape {
+    if matches!(key, Key::Escape) {
         return Some(KeyAction::Cancel);
     }
     if typing {
         return None;
     }
     if mods.alt {
-        return match key {
-            Key::Num1 => Some(KeyAction::Filter(0)),
-            Key::Num2 => Some(KeyAction::Filter(1)),
-            Key::Num3 => Some(KeyAction::Filter(2)),
-            Key::Num4 => Some(KeyAction::Filter(3)),
-            Key::Num5 => Some(KeyAction::Filter(4)),
-            Key::Num6 => Some(KeyAction::Filter(5)),
+        let digit = match key {
+            Key::Text(text) if text.chars().count() == 1 => text.chars().next(),
+            Key::Command(ch) => Some(*ch),
+            _ => None,
+        };
+        return match digit {
+            Some('1') => Some(KeyAction::Filter(0)),
+            Some('2') => Some(KeyAction::Filter(1)),
+            Some('3') => Some(KeyAction::Filter(2)),
+            Some('4') => Some(KeyAction::Filter(3)),
+            Some('5') => Some(KeyAction::Filter(4)),
+            Some('6') => Some(KeyAction::Filter(5)),
             _ => None,
         };
     }
     match key {
-        Key::J => Some(KeyAction::ScrollDown),
-        Key::K => Some(KeyAction::ScrollUp),
-        Key::ArrowDown => Some(KeyAction::SelectDown),
-        Key::ArrowUp => Some(KeyAction::SelectUp),
+        Key::Text(text) => match text.as_str() {
+            "j" | "J" => Some(KeyAction::ScrollDown),
+            "k" | "K" => Some(KeyAction::ScrollUp),
+            "/" => Some(KeyAction::FocusLink),
+            _ => None,
+        },
+        Key::Down => Some(KeyAction::SelectDown),
+        Key::Up => Some(KeyAction::SelectUp),
         Key::Delete => Some(KeyAction::Delete),
-        Key::Slash => Some(KeyAction::FocusLink),
         _ => None,
     }
 }
@@ -494,6 +511,29 @@ pub fn window_size_for(
     )
 }
 
+/// Whether an observed window size moved more than 4px from the size the
+/// window was requested at (the old egui resize threshold).
+pub fn window_size_differs(requested: (u32, u32), observed: (u32, u32)) -> bool {
+    requested.0.abs_diff(observed.0) > 4 || requested.1.abs_diff(observed.1) > 4
+}
+
+/// Fold an observed window size into `(user_resized, effective_size)`. A
+/// size within 4px of the requested size changes nothing, so a restored
+/// custom size survives a save with no resize; anything further marks the
+/// window custom and becomes the effective size.
+pub fn track_window_size(
+    requested: (u32, u32),
+    observed: (u32, u32),
+    user_resized: bool,
+    current: (u32, u32),
+) -> (bool, (u32, u32)) {
+    if window_size_differs(requested, observed) {
+        (true, observed)
+    } else {
+        (user_resized, current)
+    }
+}
+
 pub fn blank_persisted() -> Persisted {
     Persisted {
         version: PERSIST_VERSION,
@@ -506,11 +546,11 @@ pub fn blank_persisted() -> Persisted {
     }
 }
 
-pub fn opens_settings_on_start(saved: &Persisted, settings: &Settings) -> bool {
-    if saved.seen {
-        return saved.advanced;
-    }
-    saved.queue.is_empty() && *settings == Settings::default()
+pub fn opens_settings_on_start(_saved: &Persisted, _settings: &Settings) -> bool {
+    // Owner call: the settings sheet (Connect YouTube Music) auto-opens on
+    // every startup so connection state is front-and-center. Closing it
+    // in-session still works; the next launch opens it again.
+    true
 }
 
 pub fn enqueue(
@@ -1391,8 +1431,8 @@ pub fn user_strings() -> Vec<String> {
 
 #[derive(Clone, Debug)]
 pub struct StyleChoice {
-    pub fill: Color32,
-    pub ink: Color32,
+    pub fill: Color,
+    pub ink: Color,
     pub label: String,
 }
 
@@ -1400,14 +1440,14 @@ pub fn privacy_choice(selected: bool, privacy: Privacy, accent: [u8; 3]) -> Styl
     let name = privacy.label();
     if selected {
         StyleChoice {
-            fill: Color32::from_rgb(accent[0], accent[1], accent[2]),
-            ink: Color32::from_rgb(0x10, 0x11, 0x14),
+            fill: Color::srgb_u8(accent[0], accent[1], accent[2]),
+            ink: Color::srgb_u8(0x10, 0x11, 0x14),
             label: format!("✓ {name}"),
         }
     } else {
         StyleChoice {
-            fill: Color32::from_rgb(0x1C, 0x1F, 0x24),
-            ink: Color32::from_rgb(0xE9, 0xEA, 0xEC),
+            fill: Color::srgb_u8(0x1C, 0x1F, 0x24),
+            ink: Color::srgb_u8(0xE9, 0xEA, 0xEC),
             label: name.to_owned(),
         }
     }
@@ -1581,6 +1621,34 @@ mod tests {
     }
 
     #[test]
+    fn window_resize_needs_more_than_four_px() {
+        assert!(!window_size_differs((1024, 720), (1028, 724)));
+        assert!(window_size_differs((1024, 720), (1029, 720)));
+        assert!(window_size_differs((1024, 720), (1024, 725)));
+    }
+
+    #[test]
+    fn restored_custom_size_survives_tracking_without_resize() {
+        let restored = (1400, 900);
+        assert_eq!(
+            track_window_size(restored, restored, true, restored),
+            (true, restored)
+        );
+        assert_eq!(
+            track_window_size(restored, (1402, 898), true, restored),
+            (true, restored)
+        );
+        assert_eq!(
+            track_window_size(restored, (1600, 900), true, restored),
+            (true, (1600, 900))
+        );
+        assert_eq!(
+            track_window_size((1024, 720), (1024, 720), false, (1024, 720)),
+            (false, (1024, 720))
+        );
+    }
+
+    #[test]
     fn detected_cookie_expiry_is_labeled_without_a_value() {
         assert_eq!(expiry_label(0, 1_700_000_000), "expiry unknown");
         assert_eq!(expiry_label(1_700_000_000, 1_700_000_000), "expired");
@@ -1605,44 +1673,38 @@ mod tests {
 
     #[test]
     fn keyboard_mapping_table() {
-        let none = Modifiers::NONE;
-        let alt = Modifiers::ALT;
-        let ctrl = Modifiers {
-            ctrl: true,
-            ..Default::default()
-        };
-        assert_eq!(map_key(Key::J, none, false), Some(KeyAction::ScrollDown));
-        assert_eq!(map_key(Key::K, none, false), Some(KeyAction::ScrollUp));
+        let none = Mods::NONE;
+        let alt = Mods::ALT;
+        let ctrl = Mods::CMD;
+        let text = |s: &str| Key::Text(s.to_owned());
+        assert_eq!(map_key(&text("j"), none, false), Some(KeyAction::ScrollDown));
+        assert_eq!(map_key(&text("k"), none, false), Some(KeyAction::ScrollUp));
         assert_eq!(
-            map_key(Key::ArrowDown, none, false),
+            map_key(&Key::Down, none, false),
             Some(KeyAction::SelectDown)
         );
+        assert_eq!(map_key(&Key::Up, none, false), Some(KeyAction::SelectUp));
         assert_eq!(
-            map_key(Key::ArrowUp, none, false),
-            Some(KeyAction::SelectUp)
+            map_key(&Key::Delete, none, false),
+            Some(KeyAction::Delete)
         );
-        assert_eq!(map_key(Key::Delete, none, false), Some(KeyAction::Delete));
-        for (key, index) in [
-            (Key::Num1, 0),
-            (Key::Num2, 1),
-            (Key::Num3, 2),
-            (Key::Num4, 3),
-            (Key::Num5, 4),
-            (Key::Num6, 5),
-        ] {
-            assert_eq!(map_key(key, alt, false), Some(KeyAction::Filter(index)));
+        for (digit, index) in [("1", 0), ("2", 1), ("3", 2), ("4", 3), ("5", 4), ("6", 5)] {
+            assert_eq!(
+                map_key(&text(digit), alt, false),
+                Some(KeyAction::Filter(index))
+            );
         }
-        assert_eq!(map_key(Key::Slash, none, false), Some(KeyAction::FocusLink));
-        assert_eq!(map_key(Key::Enter, ctrl, false), Some(KeyAction::Start));
-        assert_eq!(map_key(Key::Enter, ctrl, true), Some(KeyAction::Start));
-        assert_eq!(map_key(Key::Escape, none, false), Some(KeyAction::Cancel));
-        assert_eq!(map_key(Key::Escape, none, true), Some(KeyAction::Cancel));
-        assert_eq!(map_key(Key::J, none, true), None);
-        assert_eq!(map_key(Key::Slash, none, true), None);
-        assert_eq!(map_key(Key::Enter, none, false), None);
-        assert_eq!(map_key(Key::J, alt, false), None);
-        assert_eq!(map_key(Key::Num7, alt, false), None);
-        assert_eq!(map_key(Key::K, ctrl, false), None);
+        assert_eq!(map_key(&text("/"), none, false), Some(KeyAction::FocusLink));
+        assert_eq!(map_key(&Key::Enter, ctrl, false), Some(KeyAction::Start));
+        assert_eq!(map_key(&Key::Enter, ctrl, true), Some(KeyAction::Start));
+        assert_eq!(map_key(&Key::Escape, none, false), Some(KeyAction::Cancel));
+        assert_eq!(map_key(&Key::Escape, none, true), Some(KeyAction::Cancel));
+        assert_eq!(map_key(&text("j"), none, true), None);
+        assert_eq!(map_key(&text("/"), none, true), None);
+        assert_eq!(map_key(&Key::Enter, none, false), None);
+        assert_eq!(map_key(&text("j"), alt, false), None);
+        assert_eq!(map_key(&text("7"), alt, false), None);
+        assert_eq!(map_key(&text("k"), ctrl, false), None);
     }
 
     #[test]

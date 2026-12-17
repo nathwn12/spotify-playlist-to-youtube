@@ -11,7 +11,7 @@ name = "sp2yt"
 path = "src/main.rs"
 
 [dependencies]
-eframe = { version = "0.32", default-features = false, features = ["glow", "default_fonts"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "0f59038a40e4134a89a31e1a58ff02065b435d07" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "gzip", "native-tls"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
@@ -22,7 +22,6 @@ hmac = "0.12"
 base64 = "0.22"
 unicode-normalization = "0.1"
 rfd = "0.15"
-egui_extras = { version = "0.32", features = ["image"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 async-trait = "0.1"
 windows = { version = "0.58", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
