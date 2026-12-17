@@ -5,7 +5,7 @@ import sys
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SHOTS = ("assets/app.png", "assets/app-setup.png")
-WANT = (760, 600)
+WANT = (1026, 752)  # Rune window frame at 96 DPI (was 760x600 for the egui window)
 BANNED = ("advanced drawer", "forget saved cookies", "#ytcookie")
 TAG = "v0.2.0"
 PNG_SIG = b"\x89PNG\r\n\x1a\n"
