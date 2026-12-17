@@ -10,12 +10,12 @@
 </p>
 
 <p align="center">
-  <img src="assets/app.png" width="460" alt="The sp2yt window: a queued Spotify playlist on the left, its track manifest on the right, Transfer in the footer" />
+  <img src="assets/app.png" width="460" alt="The sp2yt window: a queued Spotify playlist on the left, its track manifest in the middle, Connect YouTube Music settings on the right, Transfer in the footer" />
 </p>
 
 ## What it does
 
-sp2yt copies a public Spotify playlist into YouTube Music. It is one portable Windows executable written in Rust with a native window: no WebView, no local server, no console, about 5 MB.
+sp2yt copies a public Spotify playlist into YouTube Music. It is one portable Windows executable written in Rust with a native window: no WebView, no local server, no console.
 
 Spotify playlists are read anonymously, and so is the YouTube Music search used to match each track. The YouTube Music cookie is needed only to write: creating the playlist, adding tracks, reading the count back and setting the cover. It is held DPAPI-encrypted and never logged.
 
