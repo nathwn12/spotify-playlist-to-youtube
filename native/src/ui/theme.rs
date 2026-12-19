@@ -34,11 +34,7 @@ pub fn done() -> Color {
 }
 pub const FALLBACK_ACCENT: [u8; 3] = [0xD8, 0xB2, 0x6A];
 
-pub const WINDOW_RADIUS: u8 = 10;
-pub const CONTROL_RADIUS: u8 = 6;
-pub const CHIP_RADIUS: u8 = 4;
 pub const ROW_HEIGHT: f32 = 34.0;
-pub const HIT: f32 = 40.0;
 
 pub fn accent_color(rgb: [u8; 3]) -> Color {
     Color::srgb_u8(rgb[0], rgb[1], rgb[2])

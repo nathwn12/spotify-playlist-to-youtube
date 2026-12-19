@@ -112,22 +112,3 @@ pub(crate) fn load_accent(cover_name: &str) -> Option<[u8; 3]> {
     let rgb: [u8; 3] = serde_json::from_str(&text).ok()?;
     Some(rgb)
 }
-
-pub(crate) fn cover_dir_display() -> String {
-    cover_dir().display().to_string()
-}
-
-pub(crate) fn cover_file_count() -> usize {
-    std::fs::read_dir(cover_dir())
-        .map(|entries| {
-            entries
-                .filter(|entry| {
-                    entry
-                        .as_ref()
-                        .map(|e| e.path().extension().map(|x| x == "png").unwrap_or(false))
-                        .unwrap_or(false)
-                })
-                .count()
-        })
-        .unwrap_or(0)
-}

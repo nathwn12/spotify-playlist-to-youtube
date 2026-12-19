@@ -29,7 +29,7 @@ use logic::{
 
 use crate::model::{
     Outcome, Playlist, Privacy, Row, RunView, Settings, SharedSpotify, SharedStore, SharedYt,
-    TransferControl, APP_VERSION,
+    TransferControl,
 };
 
 const SITE: &str = "yt";
@@ -307,8 +307,6 @@ pub struct App {
     filter: usize,
     scroll_offset: f32,
     scroll_to: Option<f32>,
-    copied_note: Option<String>,
-    last_title: String,
     cleared_view: bool,
 }
 
@@ -463,8 +461,6 @@ pub fn run() -> Result<(), String> {
         filter: 0,
         scroll_offset: 0.0,
         scroll_to: None,
-        copied_note: None,
-        last_title: String::new(),
         cleared_view: false,
     };
     let cover_urls: Vec<String> = app
@@ -738,8 +734,6 @@ impl App {
             filter: 0,
             scroll_offset: 0.0,
             scroll_to: None,
-            copied_note: None,
-            last_title: String::new(),
         cleared_view: false,
         }
     }
@@ -843,10 +837,6 @@ impl App {
         self.success_banner = Some((logic::connection_banner(&summary), Instant::now()));
         self.set_notice(line, false);
         self.check_cookie(payload, source.to_owned());
-    }
-
-    fn connect(&mut self, text: String, source: &str) {
-        self.adopt_export(&text, source, None, &format!("adopted from {source}"));
     }
 
     fn connect_file(&mut self, path: &Path) {
