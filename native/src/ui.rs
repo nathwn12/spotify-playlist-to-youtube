@@ -41,7 +41,7 @@ const DESIGN_SIZE: (u32, u32) = DEFAULT_SIZE;
 const HEADING: rune::TextStyle = rune::TextStyle::new(19.0, 600.0);
 const STRONG: rune::TextStyle = rune::TextStyle::new(13.5, 600.0);
 const BODY_T: rune::TextStyle = rune::TextStyle::new(13.5, 400.0);
-const SMALL_T: rune::TextStyle = rune::TextStyle::new(11.0, 400.0);
+const SMALL_T: rune::TextStyle = rune::TextStyle::new(12.0, 400.0);
 const MONO_T: rune::TextStyle = rune::TextStyle::new(12.0, 400.0);
 
 struct Reply {
@@ -2025,7 +2025,7 @@ fn queue_card(s: &App, index: usize) -> El {
         second = second.child(
             text(format!("{} tracks", logic::group_digits(item.total)))
                 .font(SMALL_T)
-                .color(theme::faint()),
+                .color(theme::muted()),
         );
     }
     let remove_index = index;
@@ -2090,7 +2090,7 @@ fn queue_column(s: &App) -> El {
     let field = text_input(&s.add, BODY_T)
         .key("add-link")
         .label(logic::MSG_LINK_HINT)
-        .placeholder(logic::MSG_LINK_HINT, theme::faint())
+        .placeholder(logic::MSG_LINK_HINT, theme::muted())
         .color(theme::ink())
         .grow(1.0)
         .h(32.0)
@@ -2136,7 +2136,7 @@ fn queue_column(s: &App) -> El {
         column = column.child(
             text(logic::truncate(error, 100))
                 .font(SMALL_T)
-                .color(theme::faint())
+                .color(theme::muted())
                 .wrap(),
         );
     }
@@ -2224,7 +2224,7 @@ fn row_cells(number: String, title: String, artist: String, glyph: &str, glyph_c
             el()
                 .w(44.0)
                 .center()
-                .child(text(number).font(MONO_T).color(theme::faint())),
+                .child(text(number).font(MONO_T).color(theme::muted())),
         )
         .child(
             text(logic::truncate(&title, 48))
@@ -2267,7 +2267,7 @@ fn preview_row(s: &App, slot: usize) -> El {
         title.clone(),
         artist.clone(),
         "\u{00B7}",
-        theme::faint(),
+        theme::muted(),
     )
 }
 
@@ -2298,7 +2298,7 @@ fn manifest_row(s: &App, slot: usize) -> El {
         Outcome::Added | Outcome::Matched | Outcome::Duplicate => theme::done(),
         Outcome::Refused | Outcome::NotSent | Outcome::Unverified => theme::failed(),
         Outcome::Skipped => theme::attention(),
-        Outcome::Pending | Outcome::Searching => theme::faint(),
+        Outcome::Pending | Outcome::Searching => theme::muted(),
     };
     let mut cells = row_cells(
         format!("{}", row_data.index + 1),
@@ -2396,7 +2396,7 @@ fn live_panel(s: &App) -> El {
         panel = panel.child(
             text("Reading playlist".to_owned())
                 .font(BODY_T)
-                .color(theme::faint()),
+                .color(theme::muted()),
         );
         return panel;
     }
@@ -2492,13 +2492,13 @@ fn live_panel(s: &App) -> El {
         .child(
             text(format!("{added} added \u{00B7} {skipped} skipped \u{00B7} {attention} need a look"))
                 .font(BODY_T.mono())
-                .color(theme::faint()),
+                .color(theme::muted()),
         );
     if let Some(elapsed) = elapsed {
         header_col = header_col.child(
             text(format!("Elapsed {}", logic::elapsed_label(elapsed)))
                 .font(BODY_T.mono())
-                .color(theme::faint()),
+                .color(theme::muted()),
         );
     }
     panel = panel.child(
@@ -2537,7 +2537,7 @@ fn live_panel(s: &App) -> El {
                     logic::Filter(s.filter).label()
                 ))
                 .font(SMALL_T)
-                .color(theme::faint())
+                .color(theme::muted())
                 .grow(1.0),
             )
             .child(
@@ -2562,7 +2562,7 @@ fn live_panel(s: &App) -> El {
         } else {
             "Waiting for the first result".to_owned()
         };
-        panel = panel.child(text(empty).font(BODY_T).color(theme::faint()));
+        panel = panel.child(text(empty).font(BODY_T).color(theme::muted()));
         return panel;
     }
     panel = panel.child(manifest_header());
@@ -2674,7 +2674,7 @@ fn sheet(s: &App) -> El {
             body = body.child(
                 text(logic::truncate(report, 64))
                     .font(SMALL_T)
-                    .color(theme::faint())
+                    .color(theme::muted())
                     .wrap(),
             );
         }
@@ -2735,13 +2735,13 @@ fn sheet(s: &App) -> El {
     if s.audit_open {
         let tail = s.store.log_tail(12);
         if tail.is_empty() {
-            body = body.child(text("no entries yet").font(SMALL_T).color(theme::faint()));
+            body = body.child(text("no entries yet").font(SMALL_T).color(theme::muted()));
         } else {
             for line in tail {
                 body = body.child(
                     text(logic::truncate(&line, 44))
                         .font(SMALL_T)
-                        .color(theme::faint()),
+                        .color(theme::muted()),
                 );
             }
         }
@@ -2794,7 +2794,7 @@ fn sheet(s: &App) -> El {
                 s.checked_at.clone().unwrap_or_default()
             ))
             .font(SMALL_T)
-            .color(theme::faint()),
+            .color(theme::muted()),
         );
     }
     sheet_col.child(body)
@@ -2936,7 +2936,7 @@ pub(crate) fn view(s: &App, cx: &mut Cx<App>) -> El {
         let tone = if s.notice_failed {
             theme::failed()
         } else {
-            theme::faint()
+            theme::muted()
         };
         body = body.child(
             row()
