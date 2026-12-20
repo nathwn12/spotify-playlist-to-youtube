@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Removed
+
+- Three off-gate test files (`tests/test_repair.py`, `tests/test_scale_report.py`, `tests/test_playlist_paging.py`; 90 tests) were deleted after a twice-built 22-mutant kill matrix on `backend.py`/`watchdog.py` proved every stable kill they made is duplicated by the gated `tests/test_counts.py` and `tests/test_slices.py`, with no exclusive fixtures. The mutation score over that matrix is unchanged (18/22) and the acceptance gate is unchanged. No production code changed. The [0.5.1] entry below still names `tests/test_repair.py` as that release's test record; it is history, not current coverage.
+
 ## [0.7.2] - 2026-12-12
 
 ### Fixed

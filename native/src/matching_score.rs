@@ -93,25 +93,26 @@ pub fn duration_score(want_ms: u64, cand_s: Option<u32>) -> Option<f64> {
     }
 }
 
-fn jaccard(a: &str, b: &str) -> f64 {
-    let aw: Vec<&str> = a.split_whitespace().collect();
+fn unique_words(s: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for w in s.split_whitespace() {
+        if !out.iter().any(|u| u == w) {
+            out.push(w.to_string());
+        }
+    }
+    out
+}
+
+fn jaccard_words(unique_a: &[String], b: &str) -> f64 {
     let bw: Vec<&str> = b.split_whitespace().collect();
-    if aw.is_empty() || bw.is_empty() {
+    if unique_a.is_empty() || bw.is_empty() {
         return 0.0;
     }
-    let mut unique_a: Vec<&str> = Vec::new();
-    for w in &aw {
-        if !unique_a.contains(w) {
-            unique_a.push(w);
-        }
-    }
-    let mut count = 0;
-    for w in &unique_a {
-        if bw.contains(w) {
-            count += 1;
-        }
-    }
-    let mut union: Vec<&str> = unique_a.clone();
+    let count = unique_a
+        .iter()
+        .filter(|w| bw.contains(&w.as_str()))
+        .count();
+    let mut union: Vec<&str> = unique_a.iter().map(String::as_str).collect();
     for w in &bw {
         if !union.contains(w) {
             union.push(w);
@@ -120,41 +121,55 @@ fn jaccard(a: &str, b: &str) -> f64 {
     count as f64 / union.len() as f64
 }
 
-pub fn title_score(want: &str, cand: &str) -> f64 {
-    let wn = normalize(want);
+// Want-side normalization hoisted out of the per-candidate loop.
+struct NormWant {
+    text: String,
+    unique: Vec<String>,
+}
+
+fn norm_want(want: &str) -> NormWant {
+    let text = normalize(want);
+    let unique = unique_words(&text);
+    NormWant { text, unique }
+}
+
+fn title_score_prep(w: &NormWant, cand: &str) -> f64 {
     let cn = normalize(cand);
-    if wn.is_empty() || cn.is_empty() {
+    if w.text.is_empty() || cn.is_empty() {
         return 0.0;
     }
-    let bonus = if wn.contains(&cn) || cn.contains(&wn) {
+    let bonus = if w.text.contains(&cn) || cn.contains(w.text.as_str()) {
         0.2
     } else {
         0.0
     };
-    (jaccard(&wn, &cn) + bonus).min(1.0)
+    (jaccard_words(&w.unique, &cn) + bonus).min(1.0)
+}
+
+pub fn title_score(want: &str, cand: &str) -> f64 {
+    title_score_prep(&norm_want(want), cand)
+}
+
+fn artist_score_prep(w: &NormWant, cand: &str) -> f64 {
+    let cn = normalize(cand);
+    let ca: Vec<&str> = cn.split_whitespace().collect();
+    if w.unique.is_empty() || ca.is_empty() {
+        return 0.0;
+    }
+    let count = w
+        .unique
+        .iter()
+        .filter(|x| ca.contains(&x.as_str()))
+        .count();
+    count as f64 / w.unique.len() as f64
 }
 
 pub fn artist_score(want: &str, cand: &str) -> f64 {
-    let wn = normalize(want);
-    let cn = normalize(cand);
-    let wa: Vec<&str> = wn.split_whitespace().collect();
-    let ca: Vec<&str> = cn.split_whitespace().collect();
-    if wa.is_empty() || ca.is_empty() {
-        return 0.0;
-    }
-    let mut unique_wa: Vec<&str> = Vec::new();
-    for w in &wa {
-        if !unique_wa.contains(w) {
-            unique_wa.push(w);
-        }
-    }
-    let count = unique_wa.iter().filter(|w| ca.contains(w)).count();
-    count as f64 / unique_wa.len() as f64
+    artist_score_prep(&norm_want(want), cand)
 }
 
-pub fn strip_artist_prefix(title: &str, artist: &str) -> String {
+fn strip_artist_prefix_folded(title: &str, a: &str) -> String {
     let t = title.trim();
-    let a = fold(artist);
     if t.is_empty() || a.is_empty() {
         return t.to_string();
     }
@@ -162,7 +177,7 @@ pub fn strip_artist_prefix(title: &str, artist: &str) -> String {
         if let Some(pos) = t.find(sep) {
             let head = &t[..pos];
             let rest = t[pos + sep.len()..].trim();
-            if !rest.is_empty() && fold(head).starts_with(&a) {
+            if !rest.is_empty() && fold(head).starts_with(a) {
                 return rest.to_string();
             }
         }
@@ -170,58 +185,106 @@ pub fn strip_artist_prefix(title: &str, artist: &str) -> String {
     t.to_string()
 }
 
-pub fn title_aligned(want_title: &str, want_artist: &str, cand_title: &str) -> f64 {
-    let ct = strip_artist_prefix(cand_title, want_artist);
-    let wn = fold(want_title);
+pub fn strip_artist_prefix(title: &str, artist: &str) -> String {
+    let a = fold(artist);
+    strip_artist_prefix_folded(title, &a)
+}
+
+// Want-side fold/romanize hoisted out of the per-candidate loop.
+struct TitleWant {
+    folded: String,
+    unique: Vec<String>,
+    artist_folded: String,
+    has_cjk: bool,
+    has_kana: bool,
+    romanized: String,
+}
+
+impl TitleWant {
+    fn new(want_title: &str, want_artist: &str) -> Self {
+        let folded = fold(want_title);
+        let unique = unique_words(&folded);
+        TitleWant {
+            has_cjk: has_cjk(&folded),
+            has_kana: has_kana(want_title),
+            romanized: fold(&romanize_ja(want_title)),
+            artist_folded: fold(want_artist),
+            folded,
+            unique,
+        }
+    }
+}
+
+fn title_aligned_prep(w: &TitleWant, cand_title: &str) -> f64 {
+    let ct = strip_artist_prefix_folded(cand_title, &w.artist_folded);
     let cn = fold(&ct);
-    if wn.is_empty() || cn.is_empty() {
+    if w.folded.is_empty() || cn.is_empty() {
         return 0.0;
     }
-    let mut best = jaccard(&wn, &cn);
-    let (short, long) = if wn.len() <= cn.len() {
-        (&wn, &cn)
+    let mut best = jaccard_words(&w.unique, &cn);
+    let (short, long) = if w.folded.len() <= cn.len() {
+        (w.folded.as_str(), cn.as_str())
     } else {
-        (&cn, &wn)
+        (cn.as_str(), w.folded.as_str())
     };
-    if short.len() >= 4 && long.contains(short.as_str()) {
-        best = best.max((jaccard(&wn, &cn) + 0.2).min(1.0));
+    if short.len() >= 4 && long.contains(short) {
+        best = best.max((best + 0.2).min(1.0));
     }
-    if has_cjk(&wn) || has_cjk(&cn) {
-        best = best.max(seq_ratio(&wn, &cn));
+    if w.has_cjk || has_cjk(&cn) {
+        best = best.max(seq_ratio(&w.folded, &cn));
     }
-    if has_kana(want_title) || has_kana(&ct) {
-        let wr = fold(&romanize_ja(want_title));
+    if w.has_kana || has_kana(&ct) {
         let cr = fold(&romanize_ja(&ct));
-        best = best.max(seq_ratio(&wr, &cr));
+        best = best.max(seq_ratio(&w.romanized, &cr));
+    }
+    best.min(1.0)
+}
+
+pub fn title_aligned(want_title: &str, want_artist: &str, cand_title: &str) -> f64 {
+    title_aligned_prep(&TitleWant::new(want_title, want_artist), cand_title)
+}
+
+struct ArtistWant {
+    folded: String,
+    unique: Vec<String>,
+    has_kana: bool,
+    romanized: String,
+}
+
+impl ArtistWant {
+    fn new(want: &str) -> Self {
+        let folded = fold(want);
+        let unique = unique_words(&folded);
+        ArtistWant {
+            has_kana: has_kana(want),
+            romanized: fold(&romanize_ja(want)),
+            folded,
+            unique,
+        }
+    }
+}
+
+fn artist_aligned_prep(w: &ArtistWant, cand: &str) -> f64 {
+    let ca = fold(cand);
+    if w.folded.is_empty() || ca.is_empty() {
+        return 0.0;
+    }
+    let ca_words: Vec<&str> = ca.split_whitespace().collect();
+    let count = w
+        .unique
+        .iter()
+        .filter(|x| ca_words.contains(&x.as_str()))
+        .count();
+    let mut best = count as f64 / w.unique.len() as f64;
+    if w.has_kana || has_kana(cand) {
+        let cr = fold(&romanize_ja(cand));
+        best = best.max(seq_ratio(&w.romanized, &cr));
     }
     best.min(1.0)
 }
 
 pub fn artist_aligned(want: &str, cand: &str) -> f64 {
-    let wa = fold(want);
-    let ca = fold(cand);
-    if wa.is_empty() || ca.is_empty() {
-        return 0.0;
-    }
-    let mut want_words: Vec<&str> = Vec::new();
-    for w in wa.split_whitespace() {
-        if !want_words.contains(&w) {
-            want_words.push(w);
-        }
-    }
-    let ca_words: Vec<&str> = ca.split_whitespace().collect();
-    let count = want_words
-        .iter()
-        .filter(|&&w| ca_words.contains(&w))
-        .count();
-    let mut best = count as f64 / want_words.len() as f64;
-    if has_kana(want) || has_kana(cand) {
-        best = best.max(seq_ratio(
-            &fold(&romanize_ja(want)),
-            &fold(&romanize_ja(cand)),
-        ));
-    }
-    best.min(1.0)
+    artist_aligned_prep(&ArtistWant::new(want), cand)
 }
 
 fn combined(t: f64, a: f64, d: Option<f64>) -> f64 {
@@ -244,12 +307,14 @@ pub fn scores<'a, I: IntoIterator<Item = &'a Candidate>>(
     track: &Track,
     cands: I,
 ) -> Vec<Scored<'a>> {
+    let want_title = norm_want(&track.title);
+    let want_artist = norm_want(&track.artist);
     sorted(
         cands
             .into_iter()
             .map(|cand| {
-                let t = title_score(&track.title, &cand.title);
-                let a = artist_score(&track.artist, &cand.artist);
+                let t = title_score_prep(&want_title, &cand.title);
+                let a = artist_score_prep(&want_artist, &cand.artist);
                 let d = duration_score(track.duration_ms, cand.duration_s);
                 let score = combined(t, a, d);
                 Scored {
@@ -268,12 +333,14 @@ pub fn aligned<'a, I: IntoIterator<Item = &'a Candidate>>(
     track: &Track,
     cands: I,
 ) -> Vec<Scored<'a>> {
+    let want_title = TitleWant::new(&track.title, &track.artist);
+    let want_artist = ArtistWant::new(&track.artist);
     sorted(
         cands
             .into_iter()
             .map(|cand| {
-                let t = title_aligned(&track.title, &track.artist, &cand.title);
-                let a = artist_aligned(&track.artist, &cand.artist);
+                let t = title_aligned_prep(&want_title, &cand.title);
+                let a = artist_aligned_prep(&want_artist, &cand.artist);
                 let d = duration_score(track.duration_ms, cand.duration_s).map(round3);
                 let score = if let Some(d) = d.filter(|_| a > 0.0) {
                     0.55 * t + 0.30 * a + 0.15 * d
