@@ -20,9 +20,6 @@ pub fn ink() -> Color {
 pub fn muted() -> Color {
     Color::srgb_u8(0x9A, 0xA0, 0xA8)
 }
-pub fn faint() -> Color {
-    Color::srgb_u8(0x6C, 0x72, 0x7B)
-}
 pub fn attention() -> Color {
     Color::srgb_u8(0xE0, 0xA0, 0x40)
 }

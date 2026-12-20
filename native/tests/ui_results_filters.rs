@@ -44,12 +44,6 @@ pub(crate) fn save_accent(_name: &str, _rgb: &[u8; 3]) -> std::io::Result<()> {
 pub(crate) fn load_accent(_name: &str) -> Option<[u8; 3]> {
     None
 }
-pub(crate) fn cover_dir_display() -> String {
-    "covers".to_owned()
-}
-pub(crate) fn cover_file_count() -> usize {
-    0
-}
 
 
 #[path = "../src/ui.rs"]

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import http.client
 import json
 import os
 import sys
@@ -35,12 +36,12 @@ def check_once() -> int:
     try:
         h = json.loads(get("/health"))
         sys.stdout.write(("server: UP" if h.get("ok") else "server: BAD /health") + "\n")
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, http.client.HTTPException) as e:
         sys.stdout.write(f"server: DOWN ({e}) — restart: python3 {os.path.join(HERE, 'backend.py')}" + "\n")
         return 1
     try:
         st = json.loads(get("/api/status"))
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, http.client.HTTPException) as e:
         sys.stdout.write(f"status endpoint unreachable: {e}" + "\n")
         return 1
     recent = st.get("recent", [])
