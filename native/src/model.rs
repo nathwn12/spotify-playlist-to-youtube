@@ -4,8 +4,6 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
-
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Track {
     pub title: String,

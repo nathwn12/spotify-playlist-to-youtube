@@ -4,8 +4,6 @@ use std::sync::Arc;
 use crate::model::{Result, SharedSpotify, SharedStore, SharedYt, TransferControl};
 use crate::ui::logic::{blank_persisted, restore, Persisted};
 
-pub const WIRED: bool = true;
-
 pub type Detected = crate::store::DetectedCookie;
 
 pub fn open_store() -> Result<SharedStore> {

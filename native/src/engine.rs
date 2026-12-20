@@ -2215,9 +2215,6 @@ impl Engine {
         Ok(())
     }
 
-    pub fn order_ok(&self) -> bool {
-        self.lock().order_ok
-    }
 }
 
 impl TransferControl for Engine {

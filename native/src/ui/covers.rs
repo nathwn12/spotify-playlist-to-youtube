@@ -171,10 +171,6 @@ impl Covers {
         self.textures.get(url)
     }
 
-    pub fn is_loading(&self, url: &str) -> bool {
-        self.pending.contains(url)
-    }
-
     pub fn accent(&self, url: &str) -> Option<[u8; 3]> {
         self.accents.get(url).copied()
     }

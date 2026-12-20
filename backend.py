@@ -108,19 +108,6 @@ def run_set(**kw):
         _run_touch_locked()
 
 
-def run_row_set(idx, **kw):
-    with _RUN_LOCK:
-        try:
-            row = RUN["rows"][idx]
-        except Exception:
-            return
-        for k, v in kw.items():
-            row[k] = v
-        RUN["seq"] += 1
-        row["row_seq"] = RUN["seq"]
-        RUN["updated_at"] = time.time()
-
-
 def run_is_live():
     with _RUN_LOCK:
         return RUN.get("phase") in ("spotify", "search", "create", "append", "verify")
@@ -452,10 +439,6 @@ def scan_disk_cookies() -> dict:
         cands.sort(key=lambda c: c["mtime"], reverse=True)
     best = {site: cands[0] for site, cands in allv.items()}
     return {"best": best, "all": allv, "ignored": ignored, "dirs": dirs}
-
-
-def detect_site(cookie: str) -> str:
-    return cookie_site(cookie)
 
 
 class DataBlob(ctypes.Structure):
@@ -1313,11 +1296,6 @@ def mrl_parts(mrl: dict):
     return title, sub, (m.group(0) if m else ""), typ
 
 
-def mrl_texts(mrl: dict):
-    t, _sub, _dur, typ = mrl_parts(mrl)
-    return t, typ
-
-
 def _version_zones(title: str) -> str:
     s = title or ""
     zones = []
@@ -2139,12 +2117,6 @@ def yt_search(
     return best
 
 
-def title_overlap(a: str, b: str) -> bool:
-    wa = set(re.findall(r"[a-z0-9]{3,}", (a or "").lower()))
-    wb = set(re.findall(r"[a-z0-9]{3,}", (b or "").lower()))
-    return bool(wa & wb)
-
-
 def yt_match(title: str, artist: str = "", duration_ms: int = 0, album: str = "") -> dict:
     title, artist = (title or "").strip(), (artist or "").strip()
     want_q = f"{title} {artist}".strip()
@@ -2903,17 +2875,6 @@ def _repeat_count(video_ids: list, version_sigs=None) -> int:
     except Exception:
         pass
     return len(ids) - len(set(ids))
-
-
-def _rows_for_video(video_id: str, rows: list) -> list:
-    out = []
-    try:
-        for k, row in enumerate(rows or []):
-            if isinstance(row, dict) and row.get("videoId") == video_id:
-                out.append(k)
-    except Exception:
-        pass
-    return out
 
 
 def _ledger(video_ids: list, entries, attempts: dict) -> list:
@@ -4358,12 +4319,6 @@ def transfer_create_append(
         plan_slots,
         plan_guesses,
     )
-
-
-def yt_create_playlist(
-    yt_cookie: str, title: str, description: str, video_ids: list, privacy: str = "PRIVATE"
-):
-    return transfer_create_append(yt_cookie, title, description, video_ids, privacy, "", None)
 
 
 def yt_create_checked(
