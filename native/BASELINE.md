@@ -23,6 +23,17 @@
 | search + match, 25 rows | 1.41 s, 25/25, same ids as Python | live, keyless, engine path |
 | 5,000-row plan | 184 ms | engine test, fake transport |
 
+## Rune app (2026-12-22, this machine)
+
+| Thing | Value | How |
+| --- | --- | --- |
+| exe size (rune defaults) | 18.96 MB (19,885,568 B) | release, lto=fat, opt-level=z, strip |
+| exe size (feature diet) | 17.82 MB (18,685,952 B) | same, rune default-features off |
+| first frame (in-app timer) | 20-49 ms | `--smoke`, isolated profile, n=6 across both builds |
+| bench local_rank, 2,000 tracks | 0.216-0.224 s before, 0.062-0.066 s after | `core_speed_070`/`bench_070_parity` fake-transport fixture, debug test profile, identical fixture+input digests, 2000/2000 ordered ids both sides |
+
+The 2026-12-01 native numbers above predate the Rune conversion (2026-12-17) and are kept as history.
+
 ## Acceptance for the port
 
 - match rate 25/25 on the recorded 25 rows with identical videoIds — met

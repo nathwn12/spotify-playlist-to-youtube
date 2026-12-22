@@ -12,7 +12,7 @@ pub fn raised() -> Color {
     Color::srgb_u8(0x1C, 0x1F, 0x24)
 }
 pub fn line() -> Color {
-    Color::srgb_u8(0x24, 0x27, 0x2D)
+    Color::srgb_u8(0x62, 0x67, 0x6F)
 }
 pub fn ink() -> Color {
     Color::srgb_u8(0xE9, 0xEA, 0xEC)

@@ -121,7 +121,6 @@ fn jaccard_words(unique_a: &[String], b: &str) -> f64 {
     count as f64 / union.len() as f64
 }
 
-// Want-side normalization hoisted out of the per-candidate loop.
 struct NormWant {
     text: String,
     unique: Vec<String>,
@@ -190,7 +189,6 @@ pub fn strip_artist_prefix(title: &str, artist: &str) -> String {
     strip_artist_prefix_folded(title, &a)
 }
 
-// Want-side fold/romanize hoisted out of the per-candidate loop.
 struct TitleWant {
     folded: String,
     unique: Vec<String>,

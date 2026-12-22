@@ -198,15 +198,18 @@ struct Rejection {
 }
 
 fn reject(track: &Track, cand: &Candidate) -> Option<Rejection> {
-    let query = format!("{} {}", track.title.trim(), track.artist.trim())
-        .trim()
-        .to_string();
-    let details = format!("'{}' | '{}' [{}]", cand.title, cand.artist, cand.video_id);
+    let query = || {
+        format!("{} {}", track.title.trim(), track.artist.trim())
+            .trim()
+            .to_string()
+    };
+    let details = || format!("'{}' | '{}' [{}]", cand.title, cand.artist, cand.video_id);
     if cand.video_id.trim().is_empty() {
         return Some(Rejection {
             reason: format!(
                 "no confident match (candidate {} has no video id) for: {}",
-                details, query
+                details(),
+                query()
             ),
             label: "no id",
         });
@@ -215,7 +218,8 @@ fn reject(track: &Track, cand: &Candidate) -> Option<Rejection> {
         return Some(Rejection {
             reason: format!(
                 "no confident match (candidate {} has no title) for: {}",
-                details, query
+                details(),
+                query()
             ),
             label: "no title",
         });
@@ -230,9 +234,9 @@ fn reject(track: &Track, cand: &Candidate) -> Option<Rejection> {
                 } else {
                     "title identity not established"
                 },
-                details,
+                details(),
                 track.title,
-                query
+                query()
             ),
             label: if cross {
                 "cross-script"
@@ -245,7 +249,9 @@ fn reject(track: &Track, cand: &Candidate) -> Option<Rejection> {
         return Some(Rejection {
             reason: format!(
                 "no confident match (title only - artist not identified: candidate {}; no artist similarity with '{}') for: {}",
-                details, track.artist, query
+                details(),
+                track.artist,
+                query()
             ),
             label: "title only",
         });
@@ -254,7 +260,9 @@ fn reject(track: &Track, cand: &Candidate) -> Option<Rejection> {
         return Some(Rejection {
             reason: format!(
                 "no confident match (content rating conflict: candidate {} does not agree with '{}') for: {}",
-                details, track.title, query
+                details(),
+                track.title,
+                query()
             ),
             label: "content rating",
         });

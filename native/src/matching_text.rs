@@ -31,7 +31,13 @@ pub fn ascii_fold(s: &str) -> String {
 }
 
 fn collapse_ws(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
+    let mut words = s.split_whitespace();
+    let mut out = words.next().unwrap_or_default().to_owned();
+    for word in words {
+        out.push(' ');
+        out.push_str(word);
+    }
+    out
 }
 
 fn is_word(c: char) -> bool {
@@ -39,16 +45,17 @@ fn is_word(c: char) -> bool {
 }
 
 fn match_literal(chars: &[char], at: usize, word: &str) -> Option<usize> {
-    let w: Vec<char> = word.chars().collect();
-    if at + w.len() > chars.len() {
+    if at > chars.len() {
         return None;
     }
-    for (k, &c) in w.iter().enumerate() {
-        if chars[at + k] != c {
+    let mut end = at;
+    for c in word.chars() {
+        if end >= chars.len() || chars[end] != c {
             return None;
         }
+        end += 1;
     }
-    Some(at + w.len())
+    Some(end)
 }
 
 fn word_at(chars: &[char], at: usize, word: &str, suffix: bool) -> Option<usize> {
@@ -119,9 +126,9 @@ fn tail_start(s: &str) -> Option<usize> {
                 return Some(i);
             }
         }
-        for first in ["sped", "speed"] {
+        for (first, joined) in [("sped", "spedup"), ("speed", "speedup")] {
             if spaced_at(&chars, i, first, "up", false).is_some()
-                || word_at(&chars, i, &format!("{}up", first), false).is_some()
+                || word_at(&chars, i, joined, false).is_some()
             {
                 return Some(i);
             }

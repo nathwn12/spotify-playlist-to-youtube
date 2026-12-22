@@ -1,6 +1,6 @@
 [package]
 name = "sp2yt"
-version = "0.7.2"
+version = "0.7.3"
 edition = "2021"
 rust-version = "1.85"
 description = "Copy a public Spotify playlist into YouTube Music, natively."
@@ -11,7 +11,7 @@ name = "sp2yt"
 path = "src/main.rs"
 
 [dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "0f59038a40e4134a89a31e1a58ff02065b435d07" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "0f59038a40e4134a89a31e1a58ff02065b435d07", default-features = false, features = ["a11y-tree", "accessibility", "animated", "bmp", "cpu-boot", "desktop-shell", "embedded-fonts", "full-runtime", "gif", "ico", "jpeg", "layer-effects", "media", "partial-damage", "png", "retained-paint", "svg", "svg-raster", "text-edit", "text-full", "text-selection", "uber-shaders", "virtual-list", "webp", "windows-media"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "gzip", "native-tls"] }
 rusqlite = { version = "0.32", features = ["bundled"] }

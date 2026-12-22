@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.7.3] - 2026-12-22
+
+### Changed
+
+- Native dependencies updated to the highest compatible versions already allowed by the released specs (48 locked packages moved by one `cargo update`, including tokio 1.54.1 to 1.55.0 and serde/serde_json patches; the rune git revision did not move). The rune dependency now opts out of default features and keeps only the runtime set the app uses (accessibility, text, media, codecs, svg and the platform runtime), dropping devtools, headless snapshot tooling, json, spellcheck, pdf-preview and web-video from the shipped binary: the release exe measured 19,885,568 bytes with defaults and 18,685,952 bytes with the diet on the same source, with the full offline suite green on both. The matching hot path dropped per-attempt allocations with identical results: `match_literal` no longer builds a `Vec<char>` per attempt, `tail_start` no longer allocates for "spedup"/"speedup", whitespace collapse no longer collects a vector, and `reject` builds its reason strings only on a rejection path. Two restatement comments were removed from `matching_score.rs`; the remaining shipping comments are why-comments and were kept.
+
+### Fixed
+
+- The Transfer primary, the connected chip, selected filter chips and Cancel rendered light ink on their accent/failure fills (1.66:1 and 2.67:1, below WCAG AA); they now use canvas-dark text on those fills (9.44:1 and 5.87:1 on the fallback accent and failure tokens). Plain Enter outside a text field now starts the transfer, matching the footer legend that already claimed "Enter commits"; Enter inside the link field still adds the link. A failed transfer run now classifies its message before choosing guidance, so a throttled run says it will retry and an auth run says to choose a newer cookie export, instead of every run reporting "No cause established". Skipped and refused rows now show a short failure label beside the outcome glyph instead of a bare "-". The link field and Add button are 36px tall, the field draws an accent border while focused, the not-ready primary uses the neutral raised fill without the accent border and names its reason in the footer row below, the unselected queue-card ring uses a raised `LINE` token meeting 3:1, and add/cookie errors render in the failure colour.
+
 ### Removed
 
 - Three off-gate test files (`tests/test_repair.py`, `tests/test_scale_report.py`, `tests/test_playlist_paging.py`; 90 tests) were deleted after a twice-built 22-mutant kill matrix on `backend.py`/`watchdog.py` proved every stable kill they made is duplicated by the gated `tests/test_counts.py` and `tests/test_slices.py`, with no exclusive fixtures. The mutation score over that matrix is unchanged (18/22) and the acceptance gate is unchanged. No production code changed. The [0.5.1] entry below still names `tests/test_repair.py` as that release's test record; it is history, not current coverage.

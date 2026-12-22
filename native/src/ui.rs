@@ -1267,7 +1267,7 @@ impl App {
         if let Some(message) = &view.error {
             if self.notice.is_none() {
                 self.set_notice(
-                    logic::error_sentence(crate::model::ErrKind::Unknown, message),
+                    logic::error_sentence(logic::classify_run_error(message), message),
                     true,
                 );
             }
@@ -1436,7 +1436,7 @@ impl App {
                                 self.cookie_status = CookieStatus::Failed(msg);
                                 self.cookie_expired = expired;
                             } else {
-                                self.set_notice(reason, false);
+                                self.set_notice(reason, true);
                             }
                         }
                     }
@@ -1933,7 +1933,7 @@ fn top_bar(s: &App) -> El {
         matches!(s.cookie_status, CookieStatus::Failed(_)),
     );
     let (chip_bg, chip_ink) = match chip_tone {
-        ConnectionTone::Accent => (theme::accent_color(s.accent), theme::ink()),
+        ConnectionTone::Accent => (theme::accent_color(s.accent), theme::canvas()),
         ConnectionTone::Muted => (theme::raised(), theme::muted()),
         ConnectionTone::Warn => (theme::attention(), theme::canvas()),
     };
@@ -2005,9 +2005,9 @@ fn queue_card(s: &App, index: usize) -> El {
                 .role("button")
                 .label("Resume")
                 .cursor(Cursor::Pointer)
-                .px(6.0)
-                .py(2.0)
-                .radius(4.0)
+                .px(8.0)
+                .py(6.0)
+                .radius(6.0)
                 .child(text("Resume").font(SMALL_T).color(theme::ink()))
                 .on_press(move |st: &mut App| st.resume_item(resume_index)),
         );
@@ -2060,7 +2060,7 @@ fn queue_card(s: &App, index: usize) -> El {
         .role("button")
         .label("Remove playlist")
         .cursor(Cursor::Pointer)
-        .size(32.0, 32.0)
+        .size(36.0, 36.0)
         .center()
         .disabled(active)
         .child(text("\u{00D7}").font(STRONG).color(theme::muted()));
@@ -2083,7 +2083,7 @@ fn queue_column(s: &App) -> El {
         .placeholder(logic::MSG_LINK_HINT, theme::muted())
         .color(theme::ink())
         .grow(1.0)
-        .h(32.0)
+        .h(36.0)
         .px(10.0)
         .radius(6.0)
         .fill(theme::raised())
@@ -2101,6 +2101,11 @@ fn queue_column(s: &App) -> El {
             let text = st.add.text.clone();
             st.add_link(&text);
         });
+    let field = if s.add.focused {
+        field.border(1.5, theme::accent_color(s.accent))
+    } else {
+        field
+    };
     let mut column = col()
         .key("queue-column")
         .w(236.0)
@@ -2117,7 +2122,7 @@ fn queue_column(s: &App) -> El {
                 .gap(4.0)
                 .items_center()
                 .child(field)
-                .child(btn("add-button", "Add", theme::raised(), theme::ink(), 62.0, 32.0, false, |st: &mut App| {
+                .child(btn("add-button", "Add", theme::raised(), theme::ink(), 62.0, 36.0, false, |st: &mut App| {
                     let text = st.add.text.clone();
                     st.add_link(&text);
                 })),
@@ -2126,7 +2131,7 @@ fn queue_column(s: &App) -> El {
         column = column.child(
             text(logic::truncate(error, 100))
                 .font(SMALL_T)
-                .color(theme::muted())
+                .color(theme::failed())
                 .wrap(),
         );
     }
@@ -2297,6 +2302,15 @@ fn manifest_row(s: &App, slot: usize) -> El {
         logic::outcome_glyph(&row_data.outcome),
         ink,
     );
+    let failure = logic::short_failure_label(&row_data);
+    if !failure.is_empty() {
+        cells = cells.child(
+            el()
+                .w(150.0)
+                .center()
+                .child(text(failure).font(SMALL_T).color(ink)),
+        );
+    }
     if let Some(landed) = s.landings.get(&row_index) {
         let elapsed = landed.elapsed().as_millis() as f32 / 120.0;
         if elapsed < 1.0 {
@@ -2536,9 +2550,9 @@ fn live_panel(s: &App) -> El {
                     .role("button")
                     .label("Copy failures")
                     .cursor(Cursor::Pointer)
-                    .px(8.0)
-                    .py(4.0)
-                    .radius(4.0)
+                    .px(10.0)
+                    .py(10.0)
+                    .radius(6.0)
                     .child(text("Copy failures").font(SMALL_T).color(theme::muted()))
                     .on_press(|st: &mut App| st.want_copy = true),
             ),
@@ -2706,7 +2720,11 @@ fn sheet(s: &App) -> El {
                 format!("filter-{index}").as_str(),
                 &label,
                 fill,
-                theme::ink(),
+                if selected {
+                    theme::canvas()
+                } else {
+                    theme::ink()
+                },
                 92.0,
                 36.0,
                 false,
@@ -2794,7 +2812,7 @@ fn footer(s: &App) -> El {
     let mut first_row = row().key("footer-row").w_full().gap(8.0).items_center();
     let mut reason: Option<String> = None;
     if s.queue_running {
-        first_row = first_row.child(btn("cancel", "Cancel", theme::failed(), theme::ink(), 180.0, 36.0, false, |st: &mut App| {
+        first_row = first_row.child(btn("cancel", "Cancel", theme::failed(), theme::canvas(), 180.0, 36.0, false, |st: &mut App| {
             st.cancel_queue();
         }));
     } else {
@@ -2817,7 +2835,7 @@ fn footer(s: &App) -> El {
                 "Connect YouTube Music to transfer".to_owned()
             });
         }
-        let mut primary = btn(
+        let primary = btn(
             "primary",
             &label,
             if ready {
@@ -2825,15 +2843,16 @@ fn footer(s: &App) -> El {
             } else {
                 theme::raised()
             },
-            theme::ink(),
+            if ready {
+                theme::canvas()
+            } else {
+                theme::ink()
+            },
             180.0,
             36.0,
             false,
             |st: &mut App| st.start_queue(),
         );
-        if !ready {
-            primary = primary.border(1.5, theme::accent_color(s.accent));
-        }
         first_row = first_row.child(primary);
     }
     let decision = logic::clear_queue_decision(s.queue.is_empty(), s.queue_running, s.clear_confirm);
@@ -2868,10 +2887,11 @@ fn footer(s: &App) -> El {
                 .font(SMALL_T)
                 .color(theme::muted()),
         );
+    let foot_h = if reason.is_some() { 82.0 } else { 66.0 };
     let mut foot = col()
         .key("footer")
         .w_full()
-        .h(66.0)
+        .h(foot_h)
         .padding(8.0)
         .gap(2.0)
         .fill(theme::surface())
@@ -2885,7 +2905,7 @@ fn footer(s: &App) -> El {
                 .label(reason_text.clone())
                 .cursor(Cursor::Pointer)
                 .w_full()
-                .h(18.0)
+                .h(28.0)
                 .child(text(reason_text).font(SMALL_T).color(theme::muted()))
                 .on_press(move |st: &mut App| {
                     if connected {

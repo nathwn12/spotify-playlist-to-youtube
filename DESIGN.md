@@ -1,5 +1,7 @@
 # sp2yt transfer deck — design notes
 
+This file covers the legacy reference route only. The shipping app is the native Rust window under `native/` (see `README.md` "Development" and `docs/UI-DESIGN.md`); nothing below describes it.
+
 `index.html` is a single-file app served by `backend.py`. It talks only to
 the same-origin backend (`/health`, `/api/status`, `/api/run`, `/api/cookies`,
 `/api/transfer`, `/api/settings`). There is no build step and no CDN.

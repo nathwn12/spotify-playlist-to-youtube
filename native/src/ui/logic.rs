@@ -264,6 +264,9 @@ pub fn map_key(key: &Key, mods: Mods, typing: bool) -> Option<KeyAction> {
     if typing {
         return None;
     }
+    if matches!(key, Key::Enter) {
+        return Some(KeyAction::Start);
+    }
     if mods.alt {
         let digit = match key {
             Key::Text(text) if text.chars().count() == 1 => text.chars().next(),
@@ -928,6 +931,41 @@ pub fn error_sentence(kind: ErrKind, msg: &str) -> String {
         ErrKind::Unknown => "No cause established - check the audit tail.",
     };
     format!("{}, {}", detail, action)
+}
+
+pub fn classify_run_error(msg: &str) -> ErrKind {
+    let lower = msg.to_ascii_lowercase();
+    if lower.contains("429")
+        || lower.contains("rate limit")
+        || lower.contains("rate_limit_exceeded")
+        || lower.contains("resource_exhausted")
+        || lower.contains("too many requests")
+        || lower.contains("bot wall")
+    {
+        ErrKind::Throttle
+    } else if lower.contains("cookie")
+        || lower.contains("401")
+        || lower.contains("403")
+        || lower.contains("unauthorized")
+        || lower.contains("expired")
+        || lower.contains("sign in")
+        || lower.contains("sign-in")
+    {
+        ErrKind::Auth
+    } else {
+        ErrKind::Unknown
+    }
+}
+
+pub fn short_failure_label(row: &Row) -> String {
+    if !matches!(
+        row.outcome,
+        Outcome::Skipped | Outcome::Refused | Outcome::NotSent | Outcome::Unverified
+    ) {
+        return String::new();
+    }
+    let head = row.reason.split(" (").next().unwrap_or_default().trim();
+    truncate(head, 28)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1701,7 +1739,8 @@ mod tests {
         assert_eq!(map_key(&Key::Escape, none, true), Some(KeyAction::Cancel));
         assert_eq!(map_key(&text("j"), none, true), None);
         assert_eq!(map_key(&text("/"), none, true), None);
-        assert_eq!(map_key(&Key::Enter, none, false), None);
+        assert_eq!(map_key(&Key::Enter, none, false), Some(KeyAction::Start));
+        assert_eq!(map_key(&Key::Enter, none, true), None);
         assert_eq!(map_key(&text("j"), alt, false), None);
         assert_eq!(map_key(&text("7"), alt, false), None);
         assert_eq!(map_key(&text("k"), ctrl, false), None);
@@ -2084,6 +2123,29 @@ mod tests {
         }
         assert!(error_sentence(ErrKind::Auth, "cookie expired").contains("newer cookie"));
         assert!(error_sentence(ErrKind::Source, "page short").contains("public"));
+        assert_eq!(
+            classify_run_error("add answered HTTP 429 — not resending"),
+            ErrKind::Throttle
+        );
+        assert_eq!(
+            classify_run_error("cookie check failed: HTTP 401"),
+            ErrKind::Auth
+        );
+        assert_eq!(classify_run_error("something else broke"), ErrKind::Unknown);
+        let skipped = Row {
+            index: 0,
+            outcome: Outcome::Skipped,
+            reason: "no confident match (title only - artist not identified) for: Song".to_owned(),
+            ..Default::default()
+        };
+        assert_eq!(short_failure_label(&skipped), "no confident match");
+        let added = Row {
+            index: 0,
+            outcome: Outcome::Added,
+            reason: "no confident match (title only)".to_owned(),
+            ..Default::default()
+        };
+        assert_eq!(short_failure_label(&added), "");
     }
 
     #[test]
