@@ -67,7 +67,8 @@ Contrast computed with the WCAG relative-luminance formula against the token eac
 | `DONE` | 8.25 | 8.77 | success |
 
 Consequence: `LINE` was raised to 3.12:1 so it can act as a border (2026-12-22). Every input still
-pairs a filled surface with a border that turns accent on focus. A primary action pairs the accent fill with **canvas-dark**
+pairs a filled surface with a border that turns accent on focus. Buttons are keyboard-focusable and
+draw a 2px focus ring in the fallback accent token, set once for the whole view (2026-12-22). A primary action pairs the accent fill with **canvas-dark**
 text, never ink: light text on the gold accent measures 1.66:1 and fails every threshold, while
 canvas text on the same fill measures 8.88:1. This was shipped in the first version of this
 document as "accent fill with ink text" and caught by a visual audit, which is the argument for

@@ -730,10 +730,10 @@ impl SqliteStore {
 
     pub fn adopt_detected(&self, d: &DetectedCookie) -> Result<()> {
         if d.site != "sp" && d.site != "yt" {
-            return Err(AppError::user("unknown cookie site"));
+            return Err(AppError::auth("unknown cookie site"));
         }
         if cookie_shape(&d.raw, &d.site).0 != Shape::Valid {
-            return Err(AppError::user("cookie is junk or expired"));
+            return Err(AppError::auth("cookie is junk or expired"));
         }
         let norm = normalize_cookie(&d.raw);
         let blob = B64.encode(dpapi_protect(norm.as_bytes())?);
@@ -948,7 +948,7 @@ impl model::Store for SqliteStore {
     fn vault_set(&self, site: &str, cookie: &str, source: &str) -> Result<()> {
         let (shape, reason, _) = cookie_shape(cookie, site);
         if shape != Shape::Valid {
-            return Err(AppError::user(format!("cookie rejected: {reason}")));
+            return Err(AppError::auth(format!("cookie rejected: {reason}")));
         }
         let norm = normalize_cookie(cookie);
         let blob = B64.encode(dpapi_protect(norm.as_bytes())?);
@@ -1262,6 +1262,15 @@ mod tests {
         assert!(s.created_load("abc").is_none());
         s.vault_remove("yt").unwrap();
         assert!(s.vault_get("yt").is_none());
+    }
+
+    #[test]
+    fn vault_set_rejects_bad_cookie_shape_as_auth_not_user() {
+        let t = Tmp::new("authkind");
+        let s = SqliteStore::open_in(t.path()).unwrap();
+        let err = s.vault_set("yt", "not a cookie export", "manual").unwrap_err();
+        assert_eq!(err.kind, crate::model::ErrKind::Auth, "{err}");
+        assert!(err.msg.starts_with("cookie rejected:"), "{}", err.msg);
     }
 
     #[test]

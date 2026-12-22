@@ -758,12 +758,7 @@ impl App {
         if self.run_id != 0 || self.view.run_id != 0 || self.view.total > 0 {
             (self.view.done, self.view.total)
         } else {
-            let done = self
-                .queue
-                .iter()
-                .filter(|item| item.status == QueueStatus::Done)
-                .count();
-            (done, self.queue.len())
+            logic::preview_footer_counts(&self.queue)
         }
     }
 
@@ -1873,6 +1868,7 @@ fn btn<S: 'static>(
         .role("button")
         .label(label.to_owned())
         .disabled(disabled)
+        .focusable(true)
         .cursor(Cursor::Pointer)
         .w(w)
         .h(h)
@@ -2005,9 +2001,10 @@ fn queue_card(s: &App, index: usize) -> El {
                 .role("button")
                 .label("Resume")
                 .cursor(Cursor::Pointer)
+                .h(36.0)
                 .px(8.0)
-                .py(6.0)
                 .radius(6.0)
+                .center()
                 .child(text("Resume").font(SMALL_T).color(theme::ink()))
                 .on_press(move |st: &mut App| st.resume_item(resume_index)),
         );
@@ -2025,7 +2022,7 @@ fn queue_card(s: &App, index: usize) -> El {
         .label(item.name.clone())
         .cursor(Cursor::Pointer)
         .w_full()
-        .h(56.0)
+        .h(64.0)
         .px(10.0)
         .gap(6.0)
         .items_center()
@@ -2154,12 +2151,12 @@ fn queue_column(s: &App) -> El {
             .min_h(0.0)
             .scroll(ScrollSpec::default())
             .child(
-                el()
+                col()
                     .key("queue-rows")
                     .growth(GrowthSpec::default())
                     .virtual_rows(
                         count,
-                        60.0,
+                        68.0,
                         |st: &App, i: usize| Cow::Borrowed(&st.queue[i].id),
                         queue_card,
                     ),
@@ -2433,7 +2430,7 @@ fn live_panel(s: &App) -> El {
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
                 .child(
-                    el()
+                    col()
                         .key("preview-rows")
                         .growth(GrowthSpec::default())
                         .virtual_rows(
@@ -2580,7 +2577,7 @@ fn live_panel(s: &App) -> El {
             .min_h(0.0)
             .scroll(ScrollSpec::default())
             .child(
-                el()
+                col()
                     .key("manifest-rows")
                     .growth(GrowthSpec::default())
                     .virtual_rows(
@@ -2887,7 +2884,7 @@ fn footer(s: &App) -> El {
                 .font(SMALL_T)
                 .color(theme::muted()),
         );
-    let foot_h = if reason.is_some() { 82.0 } else { 66.0 };
+    let foot_h = if reason.is_some() { 90.0 } else { 66.0 };
     let mut foot = col()
         .key("footer")
         .w_full()
@@ -2905,7 +2902,7 @@ fn footer(s: &App) -> El {
                 .label(reason_text.clone())
                 .cursor(Cursor::Pointer)
                 .w_full()
-                .h(28.0)
+                .h(36.0)
                 .child(text(reason_text).font(SMALL_T).color(theme::muted()))
                 .on_press(move |st: &mut App| {
                     if connected {
@@ -2920,6 +2917,7 @@ fn footer(s: &App) -> El {
 }
 
 pub(crate) fn view(s: &App, cx: &mut Cx<App>) -> El {
+    cx.focus_ring(2.0, 1.0, theme::focus_ring());
     let (view_w, view_h) = cx.window_size();
     s.viewport_w.set(view_w);
     s.viewport_h.set(view_h);

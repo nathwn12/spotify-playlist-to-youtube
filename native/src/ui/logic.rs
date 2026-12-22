@@ -683,6 +683,20 @@ pub fn filter_counts_of(rows: &[Row]) -> (usize, usize, usize) {
     (added, skipped, attention)
 }
 
+pub fn preview_footer_counts(queue: &[QueueItem]) -> (usize, usize) {
+    let total = queue
+        .iter()
+        .map(|item| {
+            if item.preview_tracks.is_empty() {
+                item.total
+            } else {
+                item.preview_tracks.len()
+            }
+        })
+        .sum();
+    (0, total)
+}
+
 pub fn elapsed_label(elapsed: Duration) -> String {
     let seconds = elapsed.as_secs();
     if seconds < 60 {
@@ -1567,6 +1581,39 @@ mod tests {
     }
 
     #[test]
+    fn preview_footer_counts_rows_not_playlists() {
+        fn item(total: usize, preview_tracks: Vec<(String, String)>) -> QueueItem {
+            QueueItem {
+                url: String::new(),
+                id: String::new(),
+                name: String::new(),
+                cover: None,
+                total,
+                status: QueueStatus::Queued,
+                summary: String::new(),
+                attention: 0,
+                ready: false,
+                resumable: false,
+                preview_tracks,
+            }
+        }
+        assert_eq!(preview_footer_counts(&[]), (0, 0));
+        let previewed = item(
+            50,
+            (0..50)
+                .map(|i| (format!("Song {i}"), "Artist".to_owned()))
+                .collect(),
+        );
+        assert_eq!(preview_footer_counts(&[previewed]), (0, 50));
+        assert_eq!(preview_footer_counts(&[item(12, Vec::new())]), (0, 12));
+        let second = item(3, vec![("Only".to_owned(), "One".to_owned())]);
+        assert_eq!(
+            preview_footer_counts(&[item(12, Vec::new()), second]),
+            (0, 13)
+        );
+    }
+
+    #[test]
     fn filter_counts_cover_every_outcome_without_double_counting() {
         let c = counts();
         assert_eq!(filter_counts(&c, 137), [137, 100, 20, 7, 3, 7]);
@@ -2123,6 +2170,28 @@ mod tests {
         }
         assert!(error_sentence(ErrKind::Auth, "cookie expired").contains("newer cookie"));
         assert!(error_sentence(ErrKind::Source, "page short").contains("public"));
+        let cookie_sentence = error_sentence(
+            ErrKind::Auth,
+            "cookie rejected: no login cookie for this site; found 2 cookies",
+        );
+        assert!(
+            cookie_sentence.contains("Choose a newer cookie export."),
+            "{cookie_sentence}"
+        );
+        assert!(
+            !cookie_sentence.contains("Fix the link"),
+            "cookie errors must not carry link guidance: {cookie_sentence}"
+        );
+        let link_sentence =
+            error_sentence(ErrKind::User, "That is not a Spotify playlist link");
+        assert!(
+            link_sentence.contains("Fix the link and try again."),
+            "{link_sentence}"
+        );
+        assert!(
+            !link_sentence.contains("newer cookie"),
+            "link errors must not carry cookie guidance: {link_sentence}"
+        );
         assert_eq!(
             classify_run_error("add answered HTTP 429 — not resending"),
             ErrKind::Throttle

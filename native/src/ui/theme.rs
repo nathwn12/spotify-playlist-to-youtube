@@ -33,6 +33,10 @@ pub const FALLBACK_ACCENT: [u8; 3] = [0xD8, 0xB2, 0x6A];
 
 pub const ROW_HEIGHT: f32 = 34.0;
 
+pub fn focus_ring() -> Color {
+    accent_color(FALLBACK_ACCENT)
+}
+
 pub fn accent_color(rgb: [u8; 3]) -> Color {
     Color::srgb_u8(rgb[0], rgb[1], rgb[2])
 }
@@ -61,5 +65,6 @@ mod tests {
     fn palettes_keep_the_calm_base() {
         assert_eq!(canvas(), Color::srgb_u8(0x10, 0x11, 0x14));
         assert_eq!(FALLBACK_ACCENT, [0xD8, 0xB2, 0x6A]);
+        assert_eq!(focus_ring(), Color::srgb_u8(0xD8, 0xB2, 0x6A));
     }
 }

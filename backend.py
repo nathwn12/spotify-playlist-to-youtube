@@ -20,7 +20,7 @@ import webbrowser
 from ctypes import wintypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "0.7.3"
+APP_VERSION = "0.7.4"
 
 
 def _now() -> float:

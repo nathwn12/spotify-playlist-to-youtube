@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.7.4] - 2026-12-22
+
+### Fixed
+
+- A bad cookie shape was classified as a user/link error, so the connect sheet appended "Fix the link and try again." to a cookie message. Cookie shape failures in the store now carry the auth kind, so the sheet shows only the newer-cookie-export guidance; link errors keep the link guidance. The footer counter in the queued/preview state counted playlists while labelling them rows ("0 of 1 rows" beside a 50-track preview); it now counts preview rows loaded (falling back to each playlist's declared track total), matching the track counts beside it. Buttons are keyboard-focusable and draw a focus ring in the fallback accent token. The Resume target and the footer reason row are now 36px tall (queue cards 64px with a 68px virtual-row stride, footer 90px when the reason row shows), up from about 28px. The preview, manifest and queue virtual lists wrapped their rows in a row-direction container, so each row after the first was laid out one pane-width to the right and only the first row was visible; the containers are now column-direction, so every row paints in its place.
+
 ## [0.7.3] - 2026-12-22
 
 ### Changed
