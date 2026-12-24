@@ -13,8 +13,6 @@
   <img src="assets/app.png" width="460" alt="The sp2yt window: a queued Spotify playlist on the left, its track manifest in the middle, Connect YouTube Music settings on the right, Transfer in the footer" />
 </p>
 
-## What it does
-
 sp2yt copies a public Spotify playlist into YouTube Music. It is one portable Windows executable in Rust with a native window: no WebView, no local server, no console. Spotify playlists and the YouTube Music search used for matching are read anonymously. The YouTube Music cookie is needed only to write (create, add, read back, set the cover); it is held DPAPI-encrypted and never logged.
 
 Every track gets a row with its outcome and reason, the landed count is read back from YouTube Music, and running the same playlist again resumes instead of duplicating. Matching follows YouTube's rank order, so a wrong match is still possible.
@@ -33,7 +31,7 @@ cargo build --release --manifest-path native/Cargo.toml
 
 The exe lands in `native\target\release\sp2yt.exe`. `scripts\native-build.ps1` runs the tests, builds, checks the icon and version resource, probes startup, and copies a hash-checked exe to your Desktop (pass `-NoDesktop` to skip the copy).
 
-## Use
+## Use it
 
 1. Paste a public Spotify link or `spotify:` URI and press Add (or Enter). The card shows the playlist and cover; the right panel lists its tracks.
 2. Connect YouTube Music once via the gear. sp2yt adopts a valid cookie export from Desktop or Downloads, a `.txt` file you choose, or cookie text from the clipboard. The export is validated before saving and checked after.
@@ -63,12 +61,15 @@ cargo test --release --manifest-path native/Cargo.toml
 scripts\native-build.ps1
 ```
 
-The Rust tests are the gate (store and vault, Spotify reader, YouTube Music client, matcher, transfer engine, UI state machine, all offline); CI runs them in `.github/workflows/native.yml`. The legacy Python/WebView app (`backend.py`, `index.html`, `tests\`) stays in the tree as the protocol record with its own gate in `scripts\acceptance.cmd`; it is not what ships. See [docs/PROTOCOL.md](docs/PROTOCOL.md).
+The Rust tests are the gate (store and vault, Spotify reader, YouTube Music client, matcher, transfer engine, UI state machine, all offline); CI runs them in `.github/workflows/native.yml`. The write path is covered by tests against recorded replies, and no live transfer has been run against this build. The legacy Python/WebView app (`backend.py`, `index.html`, `tests\`) stays in the tree as the protocol record with its own gate in `scripts\acceptance.cmd`; it is not what ships. See [docs/PROTOCOL.md](docs/PROTOCOL.md).
 
 ## Status
 
-**Unverified** — as-is, use at your own risk. The write path is covered by tests against recorded replies, and no live transfer has been run against this build.
+**Unverified** — as-is, use at your own risk.
 
-## License
+## Links
 
-MIT. See [LICENSE](LICENSE).
+- [Issues](https://github.com/nathwn12/spotify-playlist-to-youtube/issues)
+- [Releases](https://github.com/nathwn12/spotify-playlist-to-youtube/releases)
+- [Protocol](docs/PROTOCOL.md)
+- [MIT licence](LICENSE)
