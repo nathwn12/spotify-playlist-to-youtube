@@ -514,16 +514,10 @@ pub fn window_size_for(
     )
 }
 
-/// Whether an observed window size moved more than 4px from the size the
-/// window was requested at (the old egui resize threshold).
 pub fn window_size_differs(requested: (u32, u32), observed: (u32, u32)) -> bool {
     requested.0.abs_diff(observed.0) > 4 || requested.1.abs_diff(observed.1) > 4
 }
 
-/// Fold an observed window size into `(user_resized, effective_size)`. A
-/// size within 4px of the requested size changes nothing, so a restored
-/// custom size survives a save with no resize; anything further marks the
-/// window custom and becomes the effective size.
 pub fn track_window_size(
     requested: (u32, u32),
     observed: (u32, u32),
@@ -550,9 +544,6 @@ pub fn blank_persisted() -> Persisted {
 }
 
 pub fn opens_settings_on_start(_saved: &Persisted, _settings: &Settings) -> bool {
-    // Owner call: the settings sheet (Connect YouTube Music) auto-opens on
-    // every startup so connection state is front-and-center. Closing it
-    // in-session still works; the next launch opens it again.
     true
 }
 

@@ -613,7 +613,6 @@ fn cancelling_a_run_keeps_its_partial_rows_retained() {
     select_card(&mut app, 0);
     assert_eq!(app.test_filtered_titles().len(), 2);
 
-    // Re-run live so partial rows exist before the cancel lands.
     app.test_mark_resumable(0);
     app.test_resume(0);
     app.test_poll();
@@ -686,9 +685,6 @@ fn clear_queue_empties_results_and_footer() {
     assert_eq!(app.test_filtered_titles(), Vec::<String>::new());
 }
 
-// The egui frame-time/digest harness for the 5 000-row retained manifest is
-// replaced by the virtual-rows bound: the state keeps all rows while the
-// Rune tree only presents a windowful (see large_retained_manifest tests).
 #[test]
 fn large_retained_manifest_keeps_all_rows_bounded_by_filter() {
     for size in [12usize, 500, 5_000] {

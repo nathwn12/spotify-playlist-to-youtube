@@ -100,11 +100,11 @@ class LockProbe:
     def __init__(self, real):
         self.real = real
         self.cv = threading.Condition(threading.Lock())
-        self.arrived = []  # tids that called the gate, in call order
-        self.inside = []  # tids currently inside the section, entry order, repeats for a re-entrant hold
-        self.acquired = []  # tids, in the order the lock was granted
-        self.released = []  # tids, in the order the section was left
-        self.overlap = []  # (holder, intruder) pairs: a second thread got in while one was inside
+        self.arrived = []
+        self.inside = []
+        self.acquired = []
+        self.released = []
+        self.overlap = []
 
     def __enter__(self):
         tid = threading.get_ident()
@@ -113,7 +113,7 @@ class LockProbe:
             self.cv.notify_all()
         self.real.__enter__()
         with self.cv:
-            others = [t for t in self.inside if t != tid]  # a re-entrant hold is the same thread
+            others = [t for t in self.inside if t != tid]
             if others:
                 self.overlap.append((others[0], tid))
             self.inside.append(tid)
@@ -124,7 +124,7 @@ class LockProbe:
         tid = threading.get_ident()
         with self.cv:
             if tid in self.inside:
-                self.inside.remove(tid)  # one occurrence: a re-entrant hold leaves one level
+                self.inside.remove(tid)
             self.released.append(tid)
             self.cv.notify_all()
         return self.real.__exit__(*exc)
@@ -483,7 +483,7 @@ class CookieTests(unittest.TestCase):
         assert r["ytm"]["state"] == "none"
         assert not r["ytm"]["ok"]
 
-        os.remove(os.path.join(self.watch, DESKTOP_NAME))  # no candidate left to fall back to
+        os.remove(os.path.join(self.watch, DESKTOP_NAME))
         code, r = api("/api/cookies/check", {"site": "yt"})
         assert code == 200, r
         assert r["state"] == "none"
@@ -520,7 +520,7 @@ class CookieTests(unittest.TestCase):
             )
             t.start()
             assert started.wait(10), "the check never reached the network stub"
-            backend.vault_remove("yt")  # the record changes while the check is in flight
+            backend.vault_remove("yt")
             release.set()
             t.join(10)
         finally:
@@ -615,7 +615,7 @@ class CookieTests(unittest.TestCase):
 
     def test_a_removal_that_lands_during_a_disk_adoption_still_wins(self):
         assert backend.vault_save("yt", OLD_NETSCAPE)["ok"]
-        self.write(DESKTOP_NAME, NETSCAPE, mtime=time.time() + 120)  # newer than the held value
+        self.write(DESKTOP_NAME, NETSCAPE, mtime=time.time() + 120)
         probe = self.probe_lock()
         at_adopt, resume, out = threading.Event(), threading.Event(), {}
         real_hook = backend._COOKIE_HOOK

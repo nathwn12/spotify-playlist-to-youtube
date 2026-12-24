@@ -20,9 +20,9 @@ import backend  # noqa: E402
 PLID = "PLcountsTest0001"
 SPOTIFY_URL = "https://open.spotify.com/playlist/PLcountsTest0001"
 COOKIE = "SID=test-only; HSID=test-only; SAPISID=test-only-value"
-PAGE = 100  # InnerTube musicPlaylistShelfRenderer page size
-SOURCE = 508  # the owner's real run: rows read from Spotify
-REPEATS = 28  # of those, second copies of an id already in the plan
+PAGE = 100
+SOURCE = 508
+REPEATS = 28
 SKIP = "DEDUPE_OPTION_SKIP"
 COUNTS_KEYS = (
     "source",
@@ -116,7 +116,7 @@ class Upstream:
     def __init__(self, page=PAGE):
         self.page = page
         self.playlist = []
-        self.actions = []  # every ACTION_ADD_VIDEO entry an edit call carried
+        self.actions = []
         self.creates = 0
         self.refuse_vids = set()
         self.duplicate_despite_skip = False
@@ -258,7 +258,7 @@ class Counts(unittest.TestCase):
 
     def test_the_repair_pass_sends_with_the_same_skip(self):
         upstream = Upstream()
-        upstream.playlist = [vid(i) for i in range(1, 6)]  # 6 intended, 5 held
+        upstream.playlist = [vid(i) for i in range(1, 6)]
         with mock.patch("urllib.request.urlopen", upstream):
             out = backend._converge(PLID, COOKIE, [vid(i) for i in range(1, 7)])
         assert out["state"] == "done", out

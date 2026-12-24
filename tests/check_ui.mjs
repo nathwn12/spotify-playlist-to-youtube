@@ -387,7 +387,7 @@ function feed(payload, full = false) {
   run("mergeRun(" + JSON.stringify(payload) + "," + (full ? "true" : "false") + ");render();");
 }
 
-/* ---------- 1. the 1:1 toggle is gone ---------- */ok("no 1:1 control in the markup", !html.includes('id="oneone"'), "#oneone button still in index.html");
+ok("no 1:1 control in the markup", !html.includes('id="oneone"'), "#oneone button still in index.html");
 ok("no 1:1 setting wiring in the script", !/one-?to-?one|oneToOne|one_to_one/i.test(script),
   "the page still reads or writes the one-to-one setting");
 ok("nothing posts /api/one-to-one", !script.includes("/api/one-to-one"), "the toggle's endpoint is still called");
@@ -1473,7 +1473,7 @@ run("unpoll();tickStop();");
 feedDone();
 const staleDone = deferred();
 runReply = () => staleDone.p;
-const stalePoll = run("pollOnce()");          /* run A's poll, waiting */
+const stalePoll = run("pollOnce()");
 transferReply = () => jsonResponse({ok: true, run_id: "rB"});
 runReply = () => jsonResponse({ok: true, seq: 5, run_id: "rB", phase: "append",
   state: "running", total: 3, declared: 3,

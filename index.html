@@ -22,18 +22,13 @@ body{background:var(--bg);color:var(--tx);font-family:var(--sans);font-size:14px
 :focus{outline:none}
 :focus-visible{outline:2px solid var(--grn);outline-offset:2px;border-radius:4px}
 ::placeholder{color:var(--dim)}
-/* top command bar: brand, created-playlist chip, state pill */
+
 .topbar{display:flex;align-items:center;gap:12px;padding:12px 16px;
   border-bottom:1px solid var(--line);background:var(--panel2);min-width:0;flex-wrap:wrap}
 .brand{width:26px;height:26px;border-radius:7px;background:var(--ink);border:1px solid var(--line2);
   display:grid;place-items:center;flex:0 0 26px;font:800 14px/1 var(--sans);color:var(--tx);position:relative}
 .brand::after{content:"\25B6";font-size:8px;color:var(--grn);position:absolute;right:2px;top:1px}
-/* The running version: chrome, one small dim token beside the brand. It is never a
-   second status - the pill owns that. It is fixed in the row (no grow, no shrink), so
-   a longer version clips at 16ch instead of squeezing the pill or the buttons, and it
-   adds no height: it sits on the bar's own line and moves nothing below it. The pill
-   starts one token later than it used to, which is where this label now lives. Empty
-   until /health answers, so the bar never claims a number the page was not told. */
+
 #appver{font:600 11px var(--mono);color:var(--dim);letter-spacing:.02em;flex:0 0 auto;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:16ch}
 #appver[hidden]{display:none}
@@ -49,10 +44,7 @@ body{background:var(--bg);color:var(--tx);font-family:var(--sans);font-size:14px
 #statepill .pdot{width:8px;height:8px;border-radius:50%;background:currentColor;flex:0 0 8px}
 #statepill.run .pdot{animation:pulse 1.1s ease-in-out infinite}
 @keyframes pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.3;transform:scale(.7)}}
-/* The pill's tone is the terminal truth, not a decoration: green only for a run
-   whose playlist read confirmed every row, amber for a run that is waiting or
-   could not confirm, red for one that gave up. Declared after .run so an honest
-   tone wins over the live green. */
+
 #statepill[data-t="ok"]{color:var(--grn);border-color:var(--grn)}
 #statepill[data-t="warn"]{color:var(--amb);border-color:var(--amb)}
 #statepill[data-t="bad"]{color:var(--red);border-color:var(--red)}
@@ -61,7 +53,7 @@ body{background:var(--bg);color:var(--tx);font-family:var(--sans);font-size:14px
   white-space:nowrap;flex:0 0 auto;margin-left:auto}
 #newbtn[hidden],#retrybtn[hidden]{display:none}
 #newbtn:disabled,#retrybtn:disabled{opacity:.45;cursor:default}
-/* body: 280px rail + fluid ledger; strip below 1024px */
+
 .deck{display:grid;grid-template-columns:280px minmax(0,1fr);min-height:0;min-width:0}
 .side{--chiph:48px;border-right:1px solid var(--line);background:var(--panel);padding:14px;
   display:flex;flex-direction:column;gap:10px;overflow-y:auto;overflow-x:hidden;min-height:0;min-width:0}
@@ -83,14 +75,13 @@ body{background:var(--bg);color:var(--tx);font-family:var(--sans);font-size:14px
 .pcover.gen{background:linear-gradient(135deg,#3DDC84 0 25%,#0E2A1A 25% 50%,#E3C15C 50% 75%,#111411 75%)}
 #pname{font:600 12.5px/1.3 var(--sans);color:var(--tx);min-width:0;overflow:hidden;
   text-wrap:balance;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
-/* the privacy label and its control are one unit: they can never land on different rows */
+
 .privgroup{display:contents}
 .privseg{display:flex;border:1px solid var(--line2);border-radius:8px;overflow:hidden}
 .privseg button{flex:1;background:transparent;border:0;color:var(--mut);
   font:600 12px var(--sans);padding:8px 4px;cursor:pointer}
 .privseg button[aria-pressed="true"]{background:var(--grn-dk);color:var(--grn)}
-/* account card: the one setup step, always open above the link field.
-   green = working, amber = needs the user, neutral = saved but unproven. */
+
 .acct{border:1px solid var(--amb);border-radius:12px;padding:12px;background:var(--panel2);
   display:flex;flex-direction:column;gap:8px;min-width:0}
 .acct[data-state="connected"]{border-color:var(--grn);background:var(--grn-dk)}
@@ -132,7 +123,7 @@ body{background:var(--bg);color:var(--tx);font-family:var(--sans);font-size:14px
 .morebtn{margin-top:auto;align-self:flex-start;background:transparent;border:0;color:var(--dim);
   font:600 12px var(--sans);padding:8px 0;cursor:pointer;text-decoration:underline;text-underline-offset:3px}
 .morebtn:hover{color:var(--tx)}
-/* sheets: same overlay pattern as the command palette */
+
 .sheet{position:fixed;inset:0;display:none;place-items:start center;padding-top:12vh;
   background:rgba(0,0,0,.55);z-index:20}
 .sheet.show{display:grid}
@@ -147,26 +138,17 @@ body{background:var(--bg);color:var(--tx);font-family:var(--sans);font-size:14px
   color:var(--tx);border-radius:8px;padding:8px 10px;font-size:12.5px}
 .minirow{display:flex;gap:8px;align-items:center;margin-top:8px}
 #filelist{font-size:12px;color:var(--dim)}
-/* workspace: counter, counts, hairline, filters, virtual ledger */
+
 .work{display:flex;flex-direction:column;min-height:0;min-width:0;background:var(--panel)}
-/* The totals row is one line at every width, in every state: the counter, the
-   server's counts, then the two pills. Only the counts may shrink, so a run with
-   fewer numbers can never reflow the row under the ledger. */
+
 .totals{display:flex;align-items:baseline;gap:12px;padding:14px 16px 10px;flex-wrap:nowrap;min-width:0}
 #bignum{font:700 34px/1 var(--mono);font-variant-numeric:tabular-nums;letter-spacing:-.02em;flex:0 0 auto}
 #bignum::after{content:" / " attr(data-den);font-size:16px;color:var(--mut);font-weight:600}
-/* The counts row is one physical line at every width: these seven numbers come
-   from the server and their length varies with the run (a zero part drops out), so
-   a wrap here would move the ledger between states. The ellipsis keeps the row one
-   line and the title carries the whole sentence; the chips below repeat every one
-   of the seven numbers. */
+
 #breakdown{font:600 12px/1.4 var(--mono);color:var(--mut);font-variant-numeric:tabular-nums;min-width:0;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #breakdown b{color:var(--tx)}
-/* "what's missing" way out: the filter chips' pill, tertiary colour, pinned to
-   the right of the counts row so it appears without moving the counts.
-   Both labels share one grid cell, so the width is the wider of the two and
-   the Copied confirmation swaps in place instead of resizing the button. */
+
 .missbtn{display:inline-grid;place-items:center;align-self:center;
   flex:0 0 auto;background:transparent;border:1px solid var(--line2);border-radius:99px;
   padding:6px 10px;font:600 12px/1 var(--sans);color:var(--mut);cursor:pointer;
@@ -177,13 +159,9 @@ body{background:var(--bg);color:var(--tx);font-family:var(--sans);font-size:14px
 .missbtn .missdone{opacity:0;color:var(--grn)}
 .missbtn.is-copied .misslab{opacity:0}
 .missbtn.is-copied .missdone{opacity:1}
-/* The copy-what's-missing button keeps the right edge of the counts row: it is
-   the one action there, so it takes the auto margin and the numbers shrink into
-   the space left, at every count shape. */
+
 #missbtn{margin-left:auto}
-/* Progress rule: the verified share in the accent, the not-yet-verified share in
-   the muted tone right behind it. Two hard stops in one gradient, so the bar stays
-   the same 3px hairline and only tells the truth about which part is proven. */
+
 .rule{position:relative;overflow:hidden;height:3px;background:var(--ink);border-top:1px solid var(--line);border-bottom:1px solid var(--line);
   background-image:linear-gradient(90deg,var(--grn) var(--fill,0%),var(--pend) var(--fill,0%),var(--pend) var(--fill2,0%),transparent var(--fill2,0%))}
 .rule.live{background-image:none}
@@ -221,16 +199,10 @@ body{background:var(--bg);color:var(--tx);font-family:var(--sans);font-size:14px
   text-align:center;color:var(--mut);font-size:13px}
 #zerostate[hidden]{display:none}
 #zerostate strong{color:var(--tx)}
-/* sticky footer: phase + elapsed/rate/remaining, key hints, Detach/Start pair */
+
 .actionbar{display:flex;align-items:center;gap:8px;padding:12px 16px;
   border-top:1px solid var(--line);background:var(--panel);flex-wrap:wrap;min-width:0}
-/* The unresolved-reset warning gets its own full-width row above the status line, and it is
-   never truncated: #phaseline is deliberately one line with an ellipsis, so a warning living
-   there is clipped at narrow widths, and a title tooltip is neither reachable by keyboard nor
-   read by most screen readers. This region wraps to as many lines as it needs at any width, is
-   focusable and is announced when it appears. It is painted from S.lock alone, so a poll that
-   repaints the status line - pollOnce clears S.pin on a done or failed payload - cannot hide
-   it. */
+
 #lockwarn{flex:1 1 100%;align-self:stretch;background:var(--panel2);border:1px solid var(--amb);
   border-left-width:3px;border-radius:6px;padding:8px 10px;color:var(--tx);
   font:500 12.5px/1.45 var(--sans);white-space:normal;overflow-wrap:anywhere}
@@ -261,9 +233,7 @@ button:active{filter:brightness(.85)}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 @media (max-width:1023px){
   .deck{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
-  /* Below the rail breakpoint the counter, the counts and the two pills stack in
-     three fixed rows whatever the numbers say, so a run with fewer counts cannot
-     reflow the row under the ledger. */
+
   .totals{flex-wrap:wrap}
   #breakdown{flex:1 1 100%}
   .work{min-height:0;min-width:0}
@@ -382,30 +352,13 @@ button:active{filter:brightness(.85)}
 </div>
 <script>
 "use strict";
-/* sp2yt transfer deck. Same-origin backend only (no CDN, no third party).
-   Contract (backend.py):
-   GET  /api/cookies -> {ok,dirs,yt:{has,state,msg,source,file,latched_at,checked_at},
-     sp:{...},detected:{yt:{name,path,mtime}|null,sp:null},ignored:[...]}
-     state: none|unverified|connected|expired|junk|network - never a cookie value
-   POST /api/cookies/check {site} -> {ok,site,state,msg}
-   POST /api/cookies/remove {site} -> {ok,site,state:"none"}
-   POST /api/cookies/use {site,file?} -> {ok,state,msg,source,file}
-   POST /api/latch {yt_cookie} -> {ok,state,msg}   (junk/empty = 400)
-   POST /api/transfer {url,title,privacy} -> {ok,run_id} | {ok:false,error,run_id?}
-     (no yt_cookie: the backend uses the vault)
-   GET  /api/run?since=N -> {ok,run_id,seq,phase,started_at,updated_at,age,spotify_id,title,
-     playlist_id,url,created,existing,total,declared,summary,matched,sent,landed,
-     attempted,refused,skipped,missing,rows[changed only],error,hint,kind}
-   row -> {i,title,artist,videoId,state,status,row_seq}
-   row states: queued|matched|appending|landed|skipped|refused|missing
-   GET/POST /api/settings {privacy} (server-persisted; only persisted field) */
+
 const $=id=>document.getElementById(id);
 const chip=$("ytchip"),pill=$("statepill"),newbtn=$("newbtn"),retryBtn=$("retrybtn"),big=$("bignum"),brk=$("breakdown"),rule=$("rule");
 const ledger=$("ledger"),pad=$("pad"),zero=$("zerostate"),phaseEl=$("phaseline");
 const lockEl=$("lockwarn");
 const startB=$("startbtn"),stopB=$("stopbtn"),clearB=$("clearbtn"),pname=$("pname");
-/* One lookup for the outcome chips: they are rewritten often enough that a
-   document-wide query per paint is pure churn. */
+
 const fbtns=[...document.querySelectorAll(".fbtn")];
 new MutationObserver(()=>{pname.title=pname.textContent;}).observe(pname,{childList:true,characterData:true,subtree:true});
 const ROWH=50, POLLMS=700;
@@ -413,14 +366,7 @@ const LIVE=new Set(["spotify","search","create","append","verify"]);
 const HUMAN={idle:"Idle",spotify:"Reading playlist",search:"Reading playlist",create:"Creating playlist",append:"Adding",verify:"Reconciling",done:"Done",failed:"Stopped",aborted:"Detached"};
 const human=p=>HUMAN[p]||p;
 const DISP={added:"Added",skipped:"Skipped",duplicate:"Duplicate",refused:"Refused",notverified:"Unverified",pending:"Pending"};
-/* The one place a row state becomes a bucket - every count, chip and filter
-   reads it, so no call site can fold two states together again. They differ:
-   landed = read back on the playlist; skipped = never attempted;
-   duplicate = YouTube Music refused a second copy of an id it already holds,
-   so the song is on the playlist - never a failure and never a refusal;
-   refused = YouTube Music said FAILED and the read-back lacks it (proof);
-   missing = absent from the read-back only, which a short read also produces,
-   so it is a lack of evidence and must never be counted as a refusal. */
+
 const bucketsOf=r=>{const s=r.state;
   if(s==="landed")return"added"; if(s==="skipped")return"skipped";
   if(s==="duplicate")return"duplicate"; if(s==="refused")return"refused";
@@ -431,55 +377,30 @@ const S={runId:"",since:0,phase:"idle",total:0,declared:0,matched:0,landed:0,ref
   missing:0,attempted:0,created:false,existing:false,url:"",title:"",summary:"",playlist_count:0,
   rows:new Map(),filter:"all",timer:null,tick:null,fails:0,lastOk:Date.now(),ceil:0,
   localT0:0,aborted:false,privacy:"PRIVATE",deadNoted:false,hist:[],interrupted:null,
-  /* Set when a reset ends unresolved: a session-wide lock on reset and start. In memory
-     only - a reload starts with none (see setLock for why that is not a recovery). */
+
   lock:null,
-  /* True from the moment a reset is sent until its terminal decision: the reset is a
-     two-step write on the server, so nothing else may ride alongside it. */
+
   resetBusy:false,
-  /* A transfer request that is out and unanswered, and the record of one whose reply was lost:
-     {sid, why}. No /api/run snapshot can clear it - a delayed POST can arrive after any read,
-     and a run for the same playlist may predate the request - so it is a session lock on reset
-     AND start, cleared only by evidence tied to this request (an idempotency key the backend
-     would have to echo; the API carries none). A read may still be shown, run and all. */
+
   startBusy:false,startUnknown:null,
-  /* Which screen a /api/run response belongs to. See pollOnce: unpoll clears the interval, not
-     a request already in flight. */
+
   pollGen:0,
   follow:true,_prog:0,yt:{},ytState:"none",ytHelp:"",detected:null,
   counts:null,rev:0,
-  /* the run's own state machine, straight off /api/run: phase is a label now,
-     state is the truth (running|verifying|repairing|standby|gaveup|done) */
+
   state:"idle",reason:"",residual:[],attempt:0,nextAt:0,nextIn:0,nextSeen:0};
-/* Derived-row memo. Rows arrive in exactly one place (mergeRun), so one revision
-   counter is the whole invalidation story: S.rev moves when a payload carries
-   rows or when the ledger is replaced. A poll that lands nothing recomputes
-   nothing; a poll that lands one row recomputes the sort, the tally and the
-   missing list once for that revision - not once per scroll frame and once per
-   paint. Every value here is derived from S.rows alone, so nothing else needs a
-   key: counts, phase and the clock are read live by the paint functions. */
+
 const D={all:null,allRev:-1,view:null,viewRev:-1,viewFilter:"",tally:null,tallyRev:-1,
   miss:null,missRev:-1,missN:0,byId:null,byIdRev:-1,brk:"",fill:"",fill2:"",padH:-1,
   act:null,actRev:-1,actList:null,pend:null,pendRev:-1};
-/* Source preview. POST /api/spotify answers with every track of the playlist, so
-   it is a full read on the server, not a metadata lookup: the partner query
-   pages 100 tracks at a time and pauses between pages, so the wait grows with
-   the list. Measured ~10.5 s at 1,102 tracks; a 2,500-track list lands around
-   25 s, which is the budget every other request here uses - the preview used
-   that one and then dropped whatever came back in a bare catch, so a big
-   playlist read as a link that never loaded. It therefore gets its own, longer
-   budget, it never blocks a transfer (start reads the same list itself), and
-   its outcome is always said out loud. A link the page already read is never
-   read twice: once remembered, once in flight, is once. */
-const PREVIEW_MS=120000;   /* the read is the wait: tens of seconds for a big list */
-const PREVIEW_KEEP=4;      /* links remembered for the session, so a re-paste is free */
+
+const PREVIEW_MS=120000;
+const PREVIEW_KEEP=4;
 const PV={url:"",shown:"",err:""};
-const PVC=new Map();       /* url -> what its read answered */
-const PVP=new Map();       /* url -> the read in flight, so nobody starts a second */
+const PVC=new Map();
+const PVP=new Map();
 const PV_LOADED="link loaded — title not read";
-/* Why a read produced no preview, in words the line under the box can carry. The
-   server's own message is quoted as it sends it - it names the refusal, an HTTP
-   status included - and a client-side abort is named by the budget it spent. */
+
 function pvReason(r,e){
   if(e){const n=String((e&&e.name)||""),m=String((e&&e.message)||"");
     if(/abort/i.test(n+m))return`no answer within ${Math.round(PREVIEW_MS/60000)} min`;
@@ -497,10 +418,7 @@ function pvRead(u){
   PVP.set(u,p);
   p.then(()=>PVP.delete(u),()=>PVP.delete(u));
   return p;}
-/* The identity line belongs to the link in the box: a name, a cover or a note
-   from another playlist is not this link's, so a different link blanks it until
-   its own read answers - which is also why a failed read says "title not read"
-   instead of claiming no link was ever pasted. */
+
 function pvBlank(){
   PV.shown="";
   if(pname.textContent!==PV_LOADED)pname.textContent=PV_LOADED;
@@ -512,11 +430,7 @@ function pvPaint(u,r){
   pname.textContent=`${r.playlist_name} — ${r.track_count}/${r.declared_total||"?"}`;
   pname.dataset.custom="";
   render();}
-/* What the idle line says about the preview, in the one status line the footer
-   already uses for a fact worth naming: a read in progress says so and names the
-   control that skips it; a read that failed puts that control first, because the
-   reason can be long and a narrow window trims this tail - the title attribute
-   still carries the whole sentence. A note about another link is never repeated. */
+
 function pvIdleLine(){
   const u=$("srcurl").value.trim();
   if(!u)return"paste a Spotify link, then Ctrl+Enter";
@@ -524,15 +438,7 @@ function pvIdleLine(){
   if(PVP.has(u))return"Ctrl+Enter starts now — previewing the playlist, a long list answers in tens of seconds";
   if(PV.err)return`Ctrl+Enter still starts — the playlist preview could not be read (${PV.err})`;
   return"link loaded — Ctrl+Enter to start";}
-/* The running version, from the running server. GET /health answers {ok, version}
-   with backend.py's APP_VERSION, so this is the version actually serving the page -
-   never a copy of that number in the markup, which would keep reporting what the
-   page was written against after an upgrade and turn a silent version mismatch into
-   a feature that looks right. The label is chrome, not status: one small dim token
-   beside the brand, the whole sentence in its title. A read that cannot answer, or
-   that answers without a version, says so instead of leaving a plausible number on
-   screen; the page does not retry, because a server that is up answers this route in
-   milliseconds and a reload is the honest way to ask again. */
+
 const verEl=$("appver");
 const VER_UNREAD="version unread";
 function verText(v){
@@ -566,20 +472,13 @@ function elapsedMs(){if(S.phase==="idle")return 0;
   if(window.__t0srv)return Math.max(0,Date.now()-window.__t0srv);return Date.now()-S.localT0;}
 function tickStart(){if(S.tick)return;S.tick=setInterval(()=>{paintFacts();},1000);}
 function tickStop(){if(S.tick){clearInterval(S.tick);S.tick=null;}}
-/* The run's state, or - when the payload carries none - the word the phase can
-   still support, so an older backend renders by phase and its unverified count
-   still decides whether that counts as success. */
+
 function runState(){const st=S.state||"";
   if(st&&st!=="idle")return st;
   if(S.phase==="done")return"done";
   if(S.phase==="failed")return"failed";
   return st;}
-/* Pill: pulsing dot + live count from the same landedNow()/declared numbers
-   the chips use, so it can never disagree. Static when idle. The word comes from
-   the run's state: a gave-up run says so, and a done run names what it could not
-   confirm instead of wearing the success word bare. While live, rows no completed
-   read has settled are named as pending, because a slice of verification can take
-   a while and a frozen number is not a stalled run. */
+
 function pillLabel(p){
   const st=runState();
   if(st==="gaveup")return"Gave up";
@@ -611,27 +510,12 @@ function tally(){if(D.tallyRev===S.rev&&D.tally)return D.tally;
   const t={};
   for(const row of S.rows.values()){const b=bucketsOf(row);t[b]=(t[b]||0)+1;}
   D.tally=t;D.tallyRev=S.rev;return t;}
-/* Landed once: a row is landed when its video is on the playlist, seeds included.
-   The server's `counts.added` counts only rows a completed read confirmed, so it
-   is the one number the counter, the pill and the chips may show; a row the read
-   never confirmed stays pending. The row tally is the fallback for a payload that
-   carries no counts, never a second opinion beside it. */
+
 function landedNow(){const c=S.counts;
   if(c&&c.added!=null)return Math.max(0,+c.added||0);
   return tally().added||0;}
 const nz=(c,k)=>Math.max(0,+((c||{})[k])||0);
-/* Rows no completed read has settled yet. `counts.pending` is the server's own sum
-   of the two states that mean exactly that: `pending` (the add was accepted and the
-   read has not confirmed it) and `appending` (the request is in flight, or it came
-   back FAILED and is still unread). It is not a count of sends - a queued, in-flight
-   or failed add carries it too - so no label here may call it "sent"; the honest
-   words are pending or awaiting verification.
-   An older payload has no `pending` at all, and the remainder of source minus the
-   settled outcomes is not a substitute: that remainder also holds rows never sent,
-   rows the payload does not represent and rows a capped read never reached, so it
-   would report work waiting on a read that is not happening. Only the rows are
-   evidence, so count the two states the server counts, and no such row is an
-   explicit 0 - never a guess. */
+
 function countsPending(c){
   if(c&&c.pending!=null)return nz(c,"pending");
   return pendingRows();}
@@ -644,48 +528,24 @@ function pendingRows(){
 function vCount(){const c=S.counts;
   if(c&&c.unverified!=null)return nz(c,"unverified");
   return tally().notverified||0;}
-/* Everything the playlist read never confirmed. At rest an unverified row and a
-   row still waiting for a read are the same claim - not proven present - so a
-   terminal line that counted only `unverified` could call a run done while its
-   last slice was still pending. */
+
 function unprovenNow(){const c=S.counts;
   if(c&&c.unverified!=null)return nz(c,"unverified")+countsPending(c);
   const t=tally();return(t.notverified||0)+(t.pending||0);}
-/* Three numbers answer three different questions, and none may stand for another:
-   what the run set out to write (the matched plan, `matched`), what a read proved is
-   there (`counts.added`), and what a read saw on the playlist (`playlist_count` - the
-   entry count of whatever read finished, served on /api/run).
 
-   The third is an OBSERVATION, never a total. The backend fills `playlist_count` from
-   any finished read, a capped or short one included, and /api/run serves no
-   completeness flag, so "the playlist holds N" would claim something no payload says
-   and a short read would be read as the playlist's real size. Every sentence here
-   reports what the read saw and stops there; when the backend publishes a completeness
-   flag, this is the one place to strengthen it. A 0 means no read reported a count, so
-   nothing is printed - never "0 entries". */
 const seenNow=()=>{const n=+S.playlist_count||0;return n>0?n:0;};
-/* The verified adds judged against the plan they were measured on, in one phrase;
-   the read's entry count is a separate fact and never the denominator of it. */
+
 function planPhrase(){const a=landedNow();
   if(+S.matched>0)return`${a} added of ${S.matched} matched`;
   const dec=S.declared||S.total||0;
   return dec>0?`${a} of ${dec} added`:"";}
-/* What the read saw, and how much of it this run's own proof covers. The difference is
-   arithmetic on two served numbers, never an attribution: it says the read saw that
-   many entries it cannot credit to this run, nothing about how many exist. */
+
 function seenPhrase(){const n=seenNow();
   if(!n)return"";
   const uncredited=n-landedNow();
   return uncredited>0?`${n} entries seen in the playlist — ${uncredited} not credited to this run`
     :`${n} entries seen in the playlist`;}
-/* A 401 is a fact about one reply, never a diagnosis. The endpoint is unofficial, so the
-   status can mean an expired session, a wrong account, or a refusal this page cannot tell
-   apart, and no field here settles which. So the line repeats the one thing the payload
-   establishes - YouTube Music answered 401 - and only when that code is actually in the
-   server's own words: prose that merely sounds like a login problem is not a 401 and must
-   not become one. It names no cause and offers no reconnect-and-retry, because a write may
-   already have landed and the record is what proves where the run stopped: keep the
-   existing playlist and the record, and check that playlist before another transfer. */
+
 function authSay(){
   const w=[S.error,S.hint].filter(Boolean).join(" ");
   if(!/\b401\b/.test(w))return"";
@@ -695,8 +555,7 @@ function authSay(){
 function noStatusSay(){
   if(S.kind||S.error||S.hint)return"";
   return" · no status was reported, so a refused cookie cannot be told from a refused track here";}
-/* nextAttemptAt is epoch seconds; a bare small number is a relative wait, so both
-   shapes count down from the moment the page saw them. */
+
 function setNextAt(v){const n=+v||0;
   if(!n){S.nextAt=0;S.nextIn=0;return;}
   S.nextAt=n>1e9?n:0;S.nextIn=n>1e9?0:n;S.nextSeen=Date.now();}
@@ -706,10 +565,7 @@ function secsLeft(){
   return null;}
 function attemptsPhrase(){const n=+S.attempt||0;
   return n?` after ${n} attempt${n===1?"":"s"}`:"";}
-/* Residual tracks as names: a video id the ledger knows becomes its track title, so
-   the line names the song rather than an opaque id, and the artist stays on the row
-   where there is room for it. Six names, then the remainder counted; the count leads
-   so the number survives a narrow window trimming the tail. */
+
 function residualNames(max){
   const list=Array.isArray(S.residual)?S.residual:[];
   if(!list.length)return"";
@@ -723,13 +579,11 @@ function residualNames(max){
     :((v&&(v.title||v.name||v.videoId||v.id))||String(v));
   const head=list.slice(0,max).map(name), k=list.length-max;
   return head.join(", ")+(k>0?` and ${k} more`:"");}
-/* The count leads the list, so a window too narrow for the names still reports how
-   many tracks the run could not confirm. */
+
 function residualPhrase(){
   const n=Array.isArray(S.residual)?S.residual.length:0;
   return n?`${n} ${n===1?"track":"tracks"} still absent: ${residualNames(6)}`:"";}
-/* Standing by is a live state, not a failure: attempt, reason, and the countdown
-   the page owns (no extra request per second). */
+
 function standbyLine(){
   const left=secsLeft();
   let s=`Standing by${attemptsPhrase()}`;
@@ -739,10 +593,7 @@ function standbyLine(){
   const res=residualPhrase();
   if(res)s+=` · ${res}`;
   return s;}
-/* Gave up is terminal and it is not success: the reason, the attempts it spent, the
-   plan it fell short of, the entries the read saw, and what is still absent are the
-   whole point of the line. The auth/gap clause sits after the counts, before the
-   names: a cause the payload did not report is named as unreported, never guessed. */
+
 function gaveupLine(){
   let s=`Gave up${attemptsPhrase()}`;
   if(S.reason)s+=` — ${S.reason}`;
@@ -752,15 +603,14 @@ function gaveupLine(){
   s+=authSay()||noStatusSay();
   const res=residualPhrase();
   return s+(res?` · ${res}`:" · no residual was recorded");}
-/* A run the read never confirmed is done with the work, never done with proof. */
+
 function unprovenLine(){
   const n=unprovenNow(), res=residualPhrase(), seen=seenPhrase();
   let s=`Done${attemptsPhrase()} — ${n} ${n===1?"track is":"tracks are"} unverified`;
   if(S.reason)s+=` · ${S.reason}`;
   if(seen)s+=` · ${seen}`;
   return s+(res?` · ${res}`:" · the playlist read never confirmed them");}
-/* Green only for a run whose read confirmed every row, including a payload with no
-   state of its own. */
+
 function termTone(){
   const st=runState();
   if(st==="gaveup")return"bad";
@@ -768,17 +618,10 @@ function termTone(){
   if(st==="done")return unprovenNow()>0?"warn":"ok";
   if(st==="failed"||S.phase==="failed")return"bad";
   return"";}
-/* The counts row is the server's own ledger from /api/run (counts: source,
-   unique, added, skipped, duplicate, unverified, refused), never arithmetic
-   over the rows a second time. Order leads with the source breakdown, so the
-   seven numbers read as what happened without the user doing sums. A zero is
-   noise and is dropped; duplicate, unverified and refused print only when
-   non-zero, and they stay distinguishable words - duplicate is not refused. */
+
 const countParts=c=>{const out=[["in source",c.source],["unique",c.unique],
     ["added",c.added],["skipped",c.skipped]];
-  /* What the read saw sits next to the adds it is measured against, so "added" and
-     "entries seen" can never be read as one number - and it is worded as what a read
-     observed, since a short read would make any "total" a lie. */
+
   const h=seenNow();
   if(h)out.push(["entries seen",h]);
   for(const k of["pending","duplicate","unverified","refused"]){
@@ -789,9 +632,7 @@ function countsLine(){
   if(!S.total&&!S.declared)return $("srcurl").value.trim()?"link loaded — Ctrl+Enter to start":"paste a link to begin";
   const c=S.counts;
   if(c)return countParts(c).map(([k,n])=>`<b>${Math.max(0,+n||0)}</b> ${k}`).join(" · ");
-  /* no counts on the wire yet: the row states still answer, same order. Pending
-     comes from the rows here too, so the line and the pending chip name one
-     number even before the server's first ledger arrives. */
+
   const t=tally(), out=[["added",t.added||0],["skipped",t.skipped||0]];
   const pr=pendingRows();
   if(pr)out.push(["pending",pr]);
@@ -799,9 +640,7 @@ function countsLine(){
   const h=seenNow();
   if(h)out.push(["entries seen",h]);
   return out.map(([k,n])=>`<b>${n}</b> ${k}`).join(" · ");}
-/* Counter: landed/declared, monotonic, never full on a short fetch. The number is
-   only what a completed read proved; rows no read has settled are named in the
-   title, so a slice that takes a while reads as waiting, not as a stalled run. */
+
 function paintCounter(){
   if(!S.total&&!S.declared){
     if(big.textContent!=="0")big.textContent="0";
@@ -813,8 +652,7 @@ function paintCounter(){
   const aS=String(a), dS=String(dec);
   if(big.textContent!==aS)big.textContent=aS;
   if(big.dataset.den!==dS)big.dataset.den=dS;
-  /* What the read saw is in the title, not the face: the face is the verified share
-     of the plan, and a second denominator there would be read as the first. */
+
   const h=seenNow();
   const ti=`${a} of ${dec} added`+(pend?` · ${pend} awaiting verification`:"")
     +(h?` · ${h} entries seen in the playlist`:"");
@@ -824,12 +662,9 @@ function factsStr(){
   const now=Date.now(), a=landedNow();
   if(!S.hist)S.hist=[];
   const last=S.hist[S.hist.length-1], lastA=last?last.a:a;
-  /* Only a count that goes backwards is a new baseline. Forward movement is how a
-     run actually arrives now - one slice verified in a single read-back - so a
-     jump is a sample like any other; resetting on it blanked the rate and the ETA
-     at every slice, which read as a stall. */
+
   if(last&&a<lastA)S.hist=[];
-  /* Sampling every scroll frame buys nothing: the rate is per-minute. */
+
   if(!S.hist.length||now-S.hist[S.hist.length-1].t>=250)S.hist.push({t:now,a});
   while(S.hist.length&&now-S.hist[0].t>60000)S.hist.shift();
   if(S.hist.length>240)S.hist.splice(0,S.hist.length-240);
@@ -844,10 +679,7 @@ function factsStr(){
   const pending=Math.max(0,(S.declared||S.total||0)-a);
   const left=pending/rate*60000;
   return`${mmss(e)} elapsed · ${Math.round(rate)}/min · ~${mmss(left)} left`;}
-/* The line under the totals names the run by its state, because the state is
-   what the server proved: standing by says so with its countdown, gave up says
-   why and what is still absent, and done never claims success the read did not
-   establish. Phase names are the fallback for a payload with no state. */
+
 function liveLabel(){const dec=S.declared||S.total||0, a=landedNow(), st=runState(),
     pend=countsPending(S.counts), pendSay=pend?` · ${pend} pending`:"";
   if(st==="standby")return standbyLine();
@@ -873,17 +705,11 @@ function paintFacts(){
     if(phaseEl.textContent!==t)phaseEl.textContent=t;
     if(phaseEl.title!==t)phaseEl.title=t;return;}
   const line=`${liveLabel()} · ${factsStr()}`;
-  /* One visual line, but never an unreachable sentence: a narrow window trims
-     the tail, and the title carries the complete line - the counts and the
-     verification words included - so nothing is lost to the ellipsis. */
+
   if(phaseEl.textContent!==line)phaseEl.textContent=line;
   if(phaseEl.title!==line)phaseEl.title=line;return;}
 function paintChips(){
-  /* The chips are the server's ledger, never a second tally of the rows: during a
-     run the rows are still arriving, and a row cannot tell an add the playlist
-     accepted from one it never stored. `added` is what a completed read proved;
-     everything the read has not settled yet is pending. The nodes are looked up
-     once, and a chip is only rewritten when its own word or count moved. */
+
   const c=S.counts, dec=S.declared||S.total||0;
   const labels={all:c?nz(c,"source"):dec,added:nz(c,"added"),skipped:nz(c,"skipped"),
     duplicate:nz(c,"duplicate"),refused:nz(c,"refused"),
@@ -891,21 +717,15 @@ function paintChips(){
   const show=c||S.total||S.declared;
   for(const b of fbtns){
     const f=b.dataset.f;
-    /* duplicate is its own outcome, so its chip is only there when one exists:
-       a 0 duplicate chip is noise, a non-zero one is what the user came to see */
+
     if(f==="duplicate")b.hidden=!labels.duplicate;
     const label=`${(DISP[f]||f).toLowerCase()} ${show?labels[f]||0:0}`;
     if(b.textContent!==label)b.textContent=label;
     const pressed=String(S.filter===f);
     if(b.getAttribute("aria-pressed")!==pressed)b.setAttribute("aria-pressed",pressed);}}
-/* Missing list: every row that is not landed, selected with bucketsOf() - the one
-   place a row state becomes a bucket. The chips read the server's counts instead,
-   so this list is the ledger's own answer to "which tracks", never a second count. */
+
 const missBtn=$("missbtn"),missSay=$("misssay"),missLab=missBtn.querySelector(".misslab");
-/* What each bucket actually proves, in the words the list may claim: duplicate
-   means the playlist already holds the song, unverified means the read never
-   reached it, skipped means it was never attempted. Only a proven absence could
-   claim a track is absent from the playlist, and nothing here proves that. */
+
 const CLAIM={added:"added",skipped:"not attempted",duplicate:"already in the playlist",
   refused:"refused by YouTube Music",notverified:"not verified",pending:"pending"};
 function missingRows(){
@@ -932,7 +752,7 @@ function paintMissBtn(){
   missBtn.setAttribute("aria-label",`Copy the ${n} ${n===1?"track":"tracks"} that were not added`);
   missBtn.title=`Paste-ready list of the ${n} ${n===1?"track":"tracks"} not added`;}
 let missT=null;
-/* Copy is the action; a refused/unavailable clipboard downloads the same text. */
+
 function missFlash(ok){missBtn.classList.add("is-copied");
   missSay.textContent=ok?`Copied ${missingRows().length} tracks to the clipboard.`
     :"Clipboard unavailable — saved sp2yt-missing.txt.";
@@ -952,9 +772,7 @@ async function copyMissing(){
     await navigator.clipboard.writeText(txt);missFlash(true);
   }catch(e){missDownload(txt);missFlash(false);}}
 missBtn.addEventListener("click",copyMissing);
-/* One sorted array per revision, and a view per (revision, filter): scrolling and
-   every poll reuse them, so a 5000-track ledger is sorted when a row lands, not
-   sixty times a second while the user drags the scrollbar. */
+
 function sortedRows(){if(D.allRev===S.rev&&D.all)return D.all;
   const all=[...S.rows.values()];
   all.sort((x,y)=>x.i-y.i);
@@ -966,9 +784,7 @@ function filtered(){
   if(D.view&&D.viewRev===S.rev&&D.viewFilter===S.filter)return D.view;
   D.view=all.filter(r=>bucketsOf(r)===S.filter);
   D.viewRev=S.rev;D.viewFilter=S.filter;return D.view;}
-/* Last row the run touched, for scroll-follow. Same revision key as the sort: it
-   depends on S.rows alone, so it is computed once per arriving payload rather than
-   once per scroll frame. */
+
 function activeIndex(list){
   if(D.actRev!==S.rev||D.actList!==list){
     let act=-1;
@@ -976,19 +792,14 @@ function activeIndex(list){
       if(st==="appending"||st==="landed")act=k;}
     D.act=act;D.actRev=S.rev;D.actList=list;}
   return D.act;}
-/* Pin when the user scrolls up: S.follow records the user's intent at scroll
-   time (sticky across polls). A stateless nearBottom() check at render time
-   goes stale the moment new rows extend scrollHeight: after returning to the
-   bottom, the first growth leaves a gap of N*ROWH and follow never resumes.
-   So the scroll handler latches intent, render follows while S.follow is set,
-   and programmatic scrolls (_prog) never overwrite the latch. */
+
 function nearBottom(){try{const gap=ledger.scrollHeight-(ledger.scrollTop+ledger.clientHeight);
   return gap<ROWH*2+8;}catch(e){return true;}}
 function noteScroll(){try{S.follow=nearBottom();}catch(e){S.follow=true;}}
 function render(){
   paintNewBtn();
   const list=filtered();
-  // follow the active row while running (filter all only; pinned when scrolled up)
+
   if(LIVE.has(S.phase)&&S.filter==="all"&&list.length&&(S.follow||nearBottom())){
     const act=activeIndex(list);
     if(act>=0){
@@ -998,18 +809,12 @@ function render(){
     }
   }
   paintCounter();paintFacts();paintPill();paintLock();
-  /* The counts row is the widest churn in the page; it is rebuilt only when the
-     server's numbers actually changed, which spares innerHTML on every scroll. */
+
   const ch=countsLine();
   if(ch!==D.brk){brk.innerHTML=ch;brk.title=brk.textContent;D.brk=ch;}
   paintChips();
   paintMissBtn();
-  /* Rule: indeterminate sweep while the total is unknown, determinate fill
-     once known — fill capped at the known count, never a percent on unknown.
-     Against that verified fill sits the not-yet-verified band in the muted tone,
-     so a verification slice that is still in flight shows as work in progress
-     rather than as a counter that stopped. It is a separate colour on purpose:
-     only the green part is proven. */
+
   const known=S.total>0||S.declared>0, a=landedNow(), dec=S.declared||S.total||1,
     pend=countsPending(S.counts);
   const fill=(known?Math.min(100,100*a/Math.max(1,dec)):0)+"%";
@@ -1048,8 +853,7 @@ function render(){
 ledger.addEventListener("scroll",()=>{
   if(S._prog>0){S._prog--;schedRender();return;}
   noteScroll();schedRender();});
-/* One repaint per frame at most: a scroll can fire many times before the frame
-   that shows it, and each one used to queue its own full render. */
+
 let rafQ=false;
 function schedRender(){
   if(rafQ)return;rafQ=true;
@@ -1065,8 +869,7 @@ function mergeRun(d,full){
   if(full){S.rows=new Map();S.ceil=0;S.hist=[];}
   if(d.run_id)S.runId=d.run_id;
   if(d.seq!=null)S.since=d.seq;
-  /* Every row write is a new revision. A payload with no rows leaves the derived
-     arrays valid - the poll changed a count or a phase, never a row. */
+
   if(full||(d.rows&&d.rows.length))bumpRows();
   for(const r of(d.rows||[]))S.rows.set(r.i,r);
   for(const k of["total","declared","matched","sent","landed","refused","skipped",
@@ -1074,9 +877,7 @@ function mergeRun(d,full){
     "error","hint","kind"]){
     if(d[k]!==undefined)S[k]=d[k];}
   if(d.phase)S.phase=d.phase;
-  /* The run's own state machine, straight through. A field the payload does not
-     carry keeps its last value instead of throwing, so an older payload still
-     renders by its phase. */
+
   if(d.state!==undefined)S.state=String(d.state||"");
   if(d.reason!==undefined)S.reason=String(d.reason||"");
   if(d.attempt!==undefined)S.attempt=+d.attempt||0;
@@ -1089,17 +890,7 @@ function mergeRun(d,full){
   if(d.interrupted!==undefined)S.interrupted=d.interrupted||null;
   if(S.created)paintChip();
 }
-/* One pin for an interrupted run, chosen by what the record can actually do.
-   `resumable:false`, or any `blocked` reason, is the backend's own verdict that this
-   record may not be reused: one written before RECORD_VERSION cannot say which copies
-   it already wrote, so resuming it would re-add copies that may already be on the
-   playlist. The page must not offer that resume - the server would refuse it. It also
-   must not tell the user to delete the playlist or reset the run: that is their call
-   on their own data, and it destroys the evidence the manual check needs. So it names
-   the refusal, repeats the reason the payload carries, and points at the one route
-   that needs no guess - checking the linked playlist by hand. A payload carrying
-   neither field predates the block and keeps the older offer, minus "no second
-   create": only the record's own `resumable` flag speaks for that. */
+
 function interruptedLine(inc){
   const why=String(inc.blocked||"");
   if(inc.resumable!==false&&!why)
@@ -1124,11 +915,7 @@ function showInterrupted(inc){
   render();
 }
 async function pollOnce(){
-  /* The generation this response belongs to. unpoll() stops the interval but not a request
-     already in flight, and an earlier run's payload would otherwise paint over a newer screen:
-     overwrite its rows and counts, or (on a done payload) halt the new run's polling. The
-     generation moves only when the screen is replaced - start, detach, reset - never on an
-     ordinary poll or a re-attach, so overlapping polls inside one run still apply. */
+
   const gen=S.pollGen;
   let t=null;
   try{
@@ -1138,10 +925,7 @@ async function pollOnce(){
     if(gen!==S.pollGen)return;
     S.fails=0;S.lastOk=Date.now();S.deadNoted=false;
     if(!d.ok)return;
-    /* Nothing here clears S.startUnknown. A run this read shows may be the one a lost request
-       created, or one that predates it, and a request can still arrive after this read: no
-       snapshot in /api/run is tied to that request, so it can display a run but must not
-       re-open reset or start. */
+
     if(d.interrupted&&!d.run_id&&S.phase==="idle"){showInterrupted(d.interrupted);return;}
     mergeRun(d,false);if(S.state==="standby")tickStart();render();
     if(LIVE.has(d.phase)){setRunning(true);setPhase(d.phase);S.pin=null;S.pinTitle="";S.interrupted=null;paintChip();render();}
@@ -1152,8 +936,7 @@ async function pollOnce(){
         :d.hint?`stopped — ${d.hint}`:`stopped — copy the error from the title`;
       S.pinTitle=d.error||"";render();}
   }catch(e){
-    /* A failure from a screen that no longer exists is not this screen's failure: it may not
-       count toward "server stopped answering" or set that pin. */
+
     if(gen!==S.pollGen)return;
     S.fails++;
     if(S.fails>=3&&!S.deadNoted){S.deadNoted=true;halt();setRunning(false);
@@ -1169,19 +952,7 @@ async function postJSON(p,b,ms=25000){const c=new AbortController();
   try{const r=await fetch(p,{method:"POST",headers:{"Content-Type":"application/json"},
     body:JSON.stringify(b),signal:c.signal});return r.json();}
   finally{clearTimeout(t);}}
-/* The unresolved-reset lock. A reset the page could not confirm leaves a record nothing here
-   can see: /api/run serves only an INCOMPLETE record, so "no run and no record" is not proof
-   the record is gone, and a complete one still names the playlist a new transfer would top up.
-   A reset that ends unresolved - a lost reply, an answered error that proves neither half, or a
-   read that names no record - therefore locks this session: no start and no reset is sent at
-   all, for any source. That is deliberately blunt. A per-source guard was wrong twice over: a
-   reset with an empty id clears EVERY record, so after one unresolved reset no source can be
-   shown safe, and one lock could replace another and quietly unguard the first. Nothing here
-   unlocks on a timer or a flag, and nothing claims the record is gone - only a person checking
-   the playlist settles it. The lock is in memory and lasts this session ONLY: a reload has
-   none, and a reload settles nothing either. A complete record is never served and a cleared
-   one is simply absent, so after a reload this page can neither show the record nor prove it
-   gone - reloading removes the protection without restoring anything. */
+
 function locked(){return !!S.lock;}
 function setLock(kept,why){
   S.lock={url:(kept&&kept.url)||"",title:(kept&&kept.title)||"",why:why||""};}
@@ -1199,10 +970,7 @@ function holdSay(){
     +"another write.";
   paintLock();
   render();}
-/* The warning band the lock earns, painted from S.lock alone - never from S.pin, which the poll
-   owns. The status line is one ellipsised line, so it stays a short pointer; this region carries
-   the whole sentence, wraps at any width, and is reachable by keyboard (tabindex=0) and announced
-   when it appears (role=alert). */
+
 function paintLock(){
   if(!lockEl)return;
   let t="";
@@ -1231,14 +999,11 @@ function paintLock(){
   if(lockEl.hidden)lockEl.hidden=false;}
 async function startTransfer(){
   const url=$("srcurl").value.trim();
-  /* First, the one in-flight case that outranks everything: a transfer request that has been
-     sent and not answered. Its reply is what says whether a run exists, so nothing else may
-     step in front of it - not a second start, not a detach, not a reset. */
+
   if(S.startBusy){
     S.pin="a transfer request is already in flight — nothing is sent until it answers.";
     S.pinTitle="";render();return;}
-  /* A lost reply is a session lock, not a question a read can answer: see the S.startUnknown
-     comment. Start is refused here too - a second request would answer only for itself. */
+
   if(S.startUnknown){
     S.pin="the transfer request was never answered — the server may still accept it, so this "
       +"session starts and resets nothing; the run it may create is shown when it appears.";
@@ -1248,15 +1013,14 @@ async function startTransfer(){
     S.pin="a reset is in progress — nothing is sent until it answers.";S.pinTitle="";render();return;}
   if(locked()){holdSay();return;}
   if(!url){S.pin="paste a Spotify playlist URL first.";render();return;}
-  /* The card owns the cookie. Without a usable file, start sends the user to
-     the one control that fixes it instead of failing after the fetch. */
+
   if(S.ytState==="none"||S.ytState==="expired"||S.ytState==="junk"){
     S.pin="Connect YouTube Music first — choose your cookie file above.";render();
     const card=$("acct");
     card.classList.remove("needs");void card.offsetWidth;card.classList.add("needs");
     setTimeout(()=>card.classList.remove("needs"),2200);
     $("pickcookie").focus();return;}
-  /* A new screen: any poll still in flight from the previous run is retired here. */
+
   S.pollGen++;
   setRunning(true);setPhase("spotify");S.pin=null;S.pinTitle="";
   S.startBusy=true;S.startUnknown=null;
@@ -1264,15 +1028,10 @@ async function startTransfer(){
   try{t=await postJSON("/api/transfer",{url,
     title:pname.dataset.custom||"",privacy:S.privacy});}
   catch(e){
-    /* The reply was lost, so the server may still accept the request - even after a read that
-       shows no run - and a run for this playlist could also predate it. Nothing in /api/run
-       correlates a read with this request, so no snapshot can settle the doubt: this becomes a
-       session lock on reset and start, while the poll keeps showing whatever the server holds.
-       Only evidence tied to the request itself could clear it, and the API carries none. */
+
     S.startUnknown={sid:spotifyIdOf(url),why:pvReason(null,e)};
     setRunning(false);
-    /* The page has no evidence of a run, so it may not keep claiming one: the doubt lives in
-       startUnknown, and the poll below reports whatever the server actually holds. */
+
     setPhase("idle");
     S.pin="the transfer request was never answered — it may still be accepted; re-attaching to "
       +"whatever the server reports, and nothing is reset or started again in this session.";
@@ -1289,23 +1048,15 @@ async function startTransfer(){
   S.aborted=false;S.ceil=0;S.hist=[];window.__t0srv=0;S.localT0=Date.now();
   S.runId=t.run_id;S.created=false;S.url="";S.title="";S.summary="";
   S.total=0;S.declared=0;S.attempted=0;S.landed=0;S.refused=0;S.skipped=0;S.missing=0;
-  /* the new run has proved nothing and no read has counted its playlist yet: the
-     previous run's entry count would otherwise stand beside a fresh 0 added */
+
   S.matched=0;S.playlist_count=0;
   S.counts=null;S.state="running";S.reason="";S.residual=[];S.attempt=0;S.nextAt=0;S.nextIn=0;
   paintChip();S._prog++;ledger.scrollTop=0;S.follow=true;S._prog--;render();
   poll();pollOnce();
 }
-/* Detach only, not Stop: there is no POST here because the server has no
-   abort route (run_reset() refuses while live; /api/transfer 409s while
-   live), so the worker keeps appending and the remote playlist survives.
-   Pressing Start re-attaches via the 409 run_id path. Real fix: POST
-   /api/abort setting RUN["abort"], checked in _transfer_thread before each
-   append; only then may this be called "Stop" again. */
+
 function abortRun(){
-  /* Detach means "stop looking at this run", and neither of these lets the page say that:
-     a request in flight has no run yet, and a lost reply may have one the page has not
-     seen. Both keep polling instead of pretending. */
+
   if(S.startBusy){
     S.pin="a transfer request is still in flight — it cannot be detached until it answers.";
     S.pinTitle="";render();return;}
@@ -1315,9 +1066,7 @@ function abortRun(){
     S.pinTitle="";render();poll();pollOnce();return;}
   if(!LIVE.has(S.phase))return;
   S.pollGen++;unpoll();S.aborted=true;S.pin=null;S.pinTitle="";setRunning(false);setPhase("aborted");render();}
-/* Cover: real art when the backend has it, gradient only as fallback/pre-resolve.
-   A failed load repaints this transparent pixel: WebView2 keeps painting the
-   broken-image glyph when the src attribute is only removed. */
+
 const PCOVER_BLANK="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
 function setCover(url,name){
   const im=$("pcover");if(!im||im.tagName!=="IMG")return;
@@ -1328,11 +1077,7 @@ const spotifyIdOf=u=>{const m=/open\.spotify\.com\/playlist\/([A-Za-z0-9]+)/.exe
 function paintSrcX(){$("srcx").hidden=!$("srcurl").value;}
 function wipeDetect(){detTok++;clearTimeout(detT);}
 function wipeSrcField(){$("srcurl").value="";wipeDetect();paintSrcX();$("srcurl").focus();}
-/* Clear = wipe local state only (never touches the remote YTM playlist):
-   1) fetched source rows + track count, 2) transfer tallies, 3) created link.
-   The URL box is cleared too — the source link is transfer state, not a draft:
-   a screen with no rows must not still name a playlist. The ✕ in the field is
-   the one that clears text without clearing results. */
+
 function clearLocal(){
   S.runId="";S.since=0;S.phase="idle";S.total=0;S.declared=0;S.matched=0;S.sent=0;
   S.landed=0;S.refused=0;S.skipped=0;S.missing=0;S.attempted=0;S.playlist_count=0;
@@ -1343,14 +1088,12 @@ function clearLocal(){
   window.__t0srv=0;
   $("srcurl").value="";wipeDetect();paintSrcX();
   setCover("","");
-  /* the preview's identity is gone with the field: no name on screen, no note */
+
   PV.shown="";PV.err="";
   pname.textContent="no playlist yet — paste a link";pname.dataset.custom="";
   setRunning(false);setPhase("idle");paintChip();S._prog++;ledger.scrollTop=0;S.follow=true;S._prog--;render();
 }
-/* /api/reset is the one route whose HTTP status and structured fields the page must tell
-   apart, so it keeps the whole answer instead of reusing postJSON, which hands back the
-   body only. */
+
 async function postReset(body){
   const c=new AbortController(),t=setTimeout(()=>c.abort(),15000);
   try{
@@ -1361,8 +1104,7 @@ async function postReset(body){
     return {status:res.status,ok:!!(d&&d.ok),error:String((d&&d.error)||""),
       data:d&&typeof d==="object"?d:null};
   }finally{clearTimeout(t);}}
-/* The server's own word on what a reset left behind: the same read a reload makes.
-   null when it cannot answer, because a read that fails proves nothing. */
+
 async function readRun(){
   const c=new AbortController(),t=setTimeout(()=>c.abort(),10000);
   try{
@@ -1371,19 +1113,9 @@ async function readRun(){
     return await r.json();
   }catch(e){return null;}
   finally{clearTimeout(t);}}
-/* Clear and New transfer. /api/reset drops the run and the created-playlist record in
-   two steps, and its answer says how far it got: 200 both are gone, 409 nothing was
-   cleared (a transfer owns the run), 500 the run WAS cleared and the record was not.
-   So the screen is cleared from the answer, never before it: clearing first made every
-   failure look like a fresh start, and a 500 hid a record that still resumes its
-   playlist behind an idle page. A reply that never arrives proves nothing about either
-   step, so the page asks the server what it holds now and claims only that - a run it
-   still reports, a record it names, or no run at all. The record is never called gone
-   from that read: a complete record is invisible to /api/run, only an incomplete one is
-   served, so absence there is not evidence of absence on disk. */
+
 async function doClear(){
-  /* An unanswered transfer outranks the reset: the server may still accept the request, so a
-     reset on top of it would race an outcome no read can settle. */
+
   if(S.startBusy){
     S.pin="a transfer request is still in flight — nothing is reset until it answers.";
     S.pinTitle="";render();return;}
@@ -1392,44 +1124,33 @@ async function doClear(){
       +"reset in this session.";S.pinTitle="";paintLock();render();return;}
   if(LIVE.has(S.phase))return;
   if(locked()){holdSay();return;}
-  /* Serialized from initiation to terminal decision. /api/reset clears the run and then the
-     record, so a second reset or a start riding alongside it could clear a record whose
-     outcome the first one has not reported yet - and a success arriving on top of a failure
-     would then wipe the lock that failure had just earned. The flag is set before the first
-     await, so a click, a shortcut or a palette command in the same turn sees it. */
+
   if(S.resetBusy){
     S.pin="a reset is already in progress — nothing else is sent until it answers.";
     S.pinTitle="";render();return;}
   S.resetBusy=true;
   try{
-  /* A reset replaces the screen too: a poll still in flight from the run it clears may not
-     repaint that run over the idle page. */
+
   S.pollGen++;
   const sid=spotifyIdOf($("srcurl").value.trim())||(S.interrupted&&S.interrupted.spotify_id)||"";
-  /* The playlist the run was writing to, kept before the screen is cleared: it is a
-     fact about YouTube Music, and a reset never removes it. */
+
   const kept={url:S.url,title:S.title};
   unpoll();
   S.pin="clearing the run and its playlist record…";S.pinTitle="";render();
   let res=null,fail="";
   try{res=await postReset({spotify_id:sid});}catch(e){fail=pvReason(null,e);}
   if(res&&res.ok){
-    /* Proven gone, so nothing is left to guard. This cannot erase a lock someone else set:
-       the checkout above admits one reset at a time, so no other reset can have run beside
-       this one, and a locked session never reaches this line at all. */
+
     S.lock=null;
     clearLocal();$("srcurl").focus();return;}
   const said=res?(res.error||`the reset was answered with HTTP ${res.status}`):"";
   if(res&&res.status===409){
-    /* Nothing was cleared and a run owns the server: show it again rather than an
-       empty page the server does not have. Its live line replaces this pin once the
-       run answers, which is the same fact in the run's own words. */
+
     S.pin="nothing was cleared — a transfer is already running on the server; re-attached to it.";
     S.pinTitle=said;render();poll();pollOnce();return;}
   const d=await readRun();
   if(d&&d.ok&&d.run_id){
-    /* The run survived the reset, and that is the whole of what this answer proves: the
-       record's fate was not established, so it is not claimed in either direction. */
+
     S.pin="the reset did not go through — the server still reports this run, so the run was "
       +"not cleared. This guard lasts this session; a reload clears this guard without "
       +"settling its playlist record.";
@@ -1437,13 +1158,7 @@ async function doClear(){
     setLock(kept,said||fail);
     render();poll();pollOnce();return;}
   if(!d||!d.ok){
-    /* Neither answer arrived. A reset is LOCAL: it clears this PC's run and its
-       created-playlist record, and it never calls YouTube Music, so the playlist is not
-       one of the things whose fate is in doubt here - a transfer still running is a
-       separate matter and may have been writing to it. Only the local half is unknown,
-       and the pin says exactly that, and says it is a session guard: a reload clears the
-       guard without settling anything, which is why the record itself must not be retried
-       or written over. */
+
     S.pin="reset not confirmed — the server did not answer, so whether its local run and "
       +"playlist record were cleared is unknown; the reset never touches the playlist. This "
       +"guard lasts this session, and a reload clears this guard without settling anything — "
@@ -1455,16 +1170,9 @@ async function doClear(){
       +"reset or starting another transfer could remove or duplicate what the run left.";
     setLock(kept,said||fail);
     render();return;}
-  /* The server now reports no run. What an answered error proves here is narrower than it
-     looks: ONLY the backend's own two-step verdict - the 500 carrying reset_partial:true -
-     establishes both halves. That is a field, not a sentence, so backend.py can reword its
-     message without breaking this page. Any other answer (a 4xx, a 500 without the field,
-     an older backend that does not send it) establishes neither, so the page reports the
-     run it can no longer see and says that the rest was not established. */
+
   const partial=!!(res&&res.data&&res.data.reset_partial);
-  /* The run is gone from the server, so the ledger clears - but the LINK stays: it is the
-     way back to the record this page cannot see, and the lock set below refuses the two
-     actions that would write over it. */
+
   const srcText=$("srcurl").value;
   clearLocal();
   if(srcText){$("srcurl").value=srcText;paintSrcX();}
@@ -1495,11 +1203,7 @@ $("srcx").addEventListener("click",wipeSrcField);
 newbtn.addEventListener("click",doNewTransfer);
 startB.addEventListener("click",startTransfer);
 stopB.addEventListener("click",abortRun);
-/* Retry now: the wait belongs to the server, so the control only asks it to end
-   the wait early, then re-reads the run. The countdown itself never asks. The read is part of
-   the request's continuation, so it belongs to the generation that sent it: a detach during
-   the request retires the read, and a pollOnce called afterwards would otherwise capture the
-   NEW generation and re-attach the run the user just left. */
+
 retryBtn.addEventListener("click",async()=>{
   const gen=S.pollGen;
   retryBtn.disabled=true;
@@ -1507,7 +1211,7 @@ retryBtn.addEventListener("click",async()=>{
   retryBtn.disabled=false;
   if(gen!==S.pollGen)return;
   pollOnce();});
-/* command palette: 12 commands, options rendered only while open */
+
 const CMDS=[["Start transfer","Ctrl+Enter","start"],["Detach from run","Esc","stop"],
   ["New transfer — clears the ledger and the link","Ctrl+Shift+N","new"],
   ["Filter: all","Alt+1","f-all"],["Filter: added","Alt+2","f-added"],
@@ -1520,8 +1224,7 @@ let sel=0,items=CMDS.slice(),lastFocus=null;
 function openPal(){lastFocus=document.activeElement;pal.classList.add("show");syncInert();palin.value="";items=CMDS.slice();sel=0;drawPal();palin.focus();}
 function closePal(){pal.classList.remove("show");
   palbox.querySelectorAll(".cmdopt").forEach(o=>o.remove());
-  /* inert is cleared before focus returns: an inert element refuses focus, so a
-     restore attempted first would silently land on the body. */
+
   syncInert();
   if(lastFocus&&lastFocus.isConnected)lastFocus.focus();else startB.focus();}
 function drawPal(){palbox.querySelectorAll(".cmdopt").forEach(o=>o.remove());
@@ -1571,7 +1274,7 @@ document.addEventListener("keydown",e=>{
   else if(!inField&&e.key==="j")ledger.scrollTop+=ROWH*3;
   else if(!inField&&e.key==="k"&&!e.ctrlKey&&!e.metaKey)ledger.scrollTop-=ROWH*3;
 });
-/* rail: privacy segmented (server-persisted; URL/title/cookie never persisted) */
+
 document.querySelectorAll(".privseg button").forEach(b=>b.addEventListener("click",()=>{
   S.privacy=b.dataset.priv;
   document.querySelectorAll(".privseg button").forEach(x=>
@@ -1585,9 +1288,7 @@ document.querySelectorAll(".privseg button").forEach(b=>b.addEventListener("clic
 function setPriv(p){if(!["PRIVATE","PUBLIC","UNLISTED"].includes(p))return;S.privacy=p;
   document.querySelectorAll(".privseg button").forEach(x=>
     x.setAttribute("aria-pressed",String(x.dataset.priv===p)));}
-/* account card: the one setup step a user must finish, so it stays open.
-   The page never asks for, or shows, a cookie value: /api/cookies answers with
-   state only, and the file text goes straight from the input to /api/latch. */
+
 const CARD_STATES=["none","checking","connected","expired","junk","network"];
 const ACCT={
   none:{badge:"Setup",sub:"Not connected yet",
@@ -1620,7 +1321,7 @@ function renderAcct(){
   for(const id of["pickcookie","pastecookie","replacecookie","removecookie"])
     $(id).hidden=c.acts.indexOf(id)<0;
   acctActs.dataset.busy=st==="checking"?"1":"0";
-  /* yt.file is a basename from the backend, so this stays one quiet line */
+
   const using=S.yt&&S.yt.file&&(st==="connected"||st==="network")?S.yt.file:"";
   acctFile.textContent=using?`Using ${using}`:"";
   acctFile.hidden=!using;
@@ -1638,31 +1339,26 @@ function applyCookies(d){
   S.yt=yt;
   S.detected=(d&&d.detected&&d.detected.yt)||null;
   S.ytHelp="";
-  /* unverified means "saved, never checked": show checking, then ask once */
+
   S.ytState=(raw==="unverified"&&yt.has)?"checking":(CARD_STATES.indexOf(raw)>=0?raw:"none");
 }
 async function checkAcct(){
   S.ytState="checking";S.ytHelp="";renderAcct();
   let r=null;
   try{r=await postJSON("/api/cookies/check",{site:"yt"},45000);}catch(e){r=null;}
-  /* `ok` is the cookie's verdict, not the request's: a rejected file comes back
-     ok:false WITH the state that rejected it (expired/junk). Render that state,
-     or the card would claim "Saved" about a file the backend just dropped. */
+
   const st=r?String(r.state||""):"";
   S.ytState=(CARD_STATES.indexOf(st)>=0&&st!=="checking")?st:"network";
   S.ytHelp=(S.ytState==="junk"&&r&&r.msg)?r.msg:"";
   if(S.ytState!=="network")await syncAcctRecord();
   renderAcct();
 }
-/* The verdict can drop or adopt a file, so re-read the record but keep the
-   state we were just given: a fresh GET reports `none` for a rejected file and
-   that would hide the reason the user needs. */
+
 async function syncAcctRecord(){
   try{const d=await readCookies();if(!d||!d.ok)return;
     S.yt=d.yt||{};S.detected=(d.detected&&d.detected.yt)||null;}catch(e){}
 }
-/* Load once, then check only a file that has no verdict yet. A connected
-   cookie is not re-checked on every load: that spends a request per refresh. */
+
 async function refreshAcct(){
   let d=null;
   try{d=await readCookies();}catch(e){d=null;}
@@ -1672,15 +1368,7 @@ async function refreshAcct(){
   applyCookies(d);renderAcct();
   if(S.yt.has&&S.yt.state==="unverified")await checkAcct();
 }
-/* Sheets are modals. role="dialog" + aria-modal="true" is a promise that the page
-   behind the overlay is inert, and a backdrop image cannot keep it: the page under
-   it stays reachable by pointer, Tab and assistive tech. So the rest of the body is
-   marked `inert` while a sheet or the palette is open, and the Tab cycle below keeps
-   the ring inside the card. `inert` is derived from the `show` classes rather than
-   toggled call by call, so no close path can leave the page stuck inert and a new
-   overlay is one entry in the list. The engine floor is already met: this page uses
-   100dvh (Chromium 108) and `inert` shipped in Chromium 102, which covers the
-   WebView2 shell and every supported browser. */
+
 function syncInert(){
   const shown=[pal,pasteSheet,moreSheet].filter(el=>el.classList.contains("show"));
   for(const el of document.body.children)el.inert=shown.length>0&&!shown.includes(el);}
@@ -1704,8 +1392,7 @@ function trapTab(e,card){
   const first=f[0],last=f[f.length-1],at=document.activeElement;
   if(e.shiftKey&&at===first){e.preventDefault();last.focus();}
   else if(!e.shiftKey&&at===last){e.preventDefault();first.focus();}
-  /* Focus outside the open dialog - a restore, a script, or a click that landed
-     behind a covered control - is pulled in rather than left to wander. */
+
   else if(!card.contains(at)){e.preventDefault();first.focus();}}
 function openSheet(el){
   if(!el)return;
@@ -1720,20 +1407,13 @@ function closeSheets(){
   for(const el of open)el.classList.remove("show");
   syncInert();
   const back=sheetBack;sheetBack=null;
-  /* The control that opened it, unless the action hid it - a saved cookie replaces
-     Paste with Replace - and then the card's own primary control, which is there in
-     every state, instead of leaving focus to fall to the body. */
+
   const to=(back&&back.isConnected&&!back.hidden&&!back.disabled)?back:pickB;
   if(to&&to.focus)to.focus();}
 for(const el of[pasteSheet,moreSheet])
   el.addEventListener("keydown",e=>{
     if(e.key==="Tab")trapTab(e,el.querySelector(".sheetcard")||el);});
-/* One latch path for both entry points. The file input is cleared on every
-   outcome so choosing the same file twice still fires change; a bad file lands
-   in `junk` with the backend's reason and never with the text we were handed.
-   A 400 is not proof the file was dropped: the backend saves a valid yt cookie
-   and still rejects a junk spotify cookie in the same request, so the rejection
-   is shown only when what is actually stored is none/junk/expired. */
+
 async function latchText(text){
   let r=null;
   try{r=await postJSON("/api/latch",{yt_cookie:text},45000);}catch(e){r=null;}
@@ -1788,19 +1468,14 @@ $("watchbtn").addEventListener("click",async()=>{
   $("filelist").textContent=w&&w.ok?"watching: "+w.dirs.join(" · "):"watch failed: folder not found.";});
 showWatch();
 refreshAcct();
-/* The version is asked for once, after the cookie record: the label is chrome, so it
-   must never delay or block the setup card, and a failed read is reported in the
-   label itself. */
+
 readVersion();
 $("copybtn").addEventListener("click",async()=>{
   const txt=[...S.rows.values()].sort((a,b)=>a.i-b.i)
     .map(r=>`${r.i}. ${r.title||"—"} — ${r.artist||"?"} [${r.videoId||"-"}] ${r.state}`).join("\n");
   try{await navigator.clipboard.writeText(txt);
     phaseEl.textContent=`rows copied (${txt.length} chars).`;}catch(e){}});
-/* title auto-detect: same-origin spotify metadata only; never blocks start.
-   The read behind it is a full track fetch, so it is bounded by PREVIEW_MS, it
-   is remembered per link, and a run that has taken the screen keeps it: see the
-   preview block above. */
+
 let detTok=0,detT=null;
 $("srcurl").addEventListener("input",()=>{paintSrcX();clearTimeout(detT);detT=setTimeout(autoTitle,600);});
 async function autoTitle(){
@@ -1811,8 +1486,7 @@ async function autoTitle(){
   const seen=PVC.get(u);
   if(seen){pvPaint(u,seen);return;}
   const my=++detTok;
-  /* Registered before the paint, so the line can say a read is running while it
-     runs - the whole point of naming the wait instead of looking idle in it. */
+
   const reading=pvRead(u);
   render();
   let got=null,err="";
@@ -1820,18 +1494,15 @@ async function autoTitle(){
   catch(e){err=e&&e.said?e.message:pvReason(null,e);}
   if(got){PVC.set(u,got);while(PVC.size>PREVIEW_KEEP)PVC.delete(PVC.keys().next().value);}
   else PV.err=err;
-  /* A newer link, or a run that has taken the screen, owns the identity now:
-     the read stays remembered, but it may not repaint over that. */
+
   if(my!==detTok||LIVE.has(S.phase))return;
   if(got)pvPaint(u,got);else render();}
-/* reload re-attach: full rows once, then live deltas; never reset a live run.
-   After a process restart an idle server reports {interrupted} — show it, link it. */
+
 (async()=>{const gen=S.pollGen;try{
     const c=new AbortController();const t=setTimeout(()=>c.abort(),10000);
     const r=await fetch("/api/run?since=0",{signal:c.signal});clearTimeout(t);
     const d=await r.json();if(!d.ok)return;
-    /* The reload's own read is a continuation too: a detach while it was in flight owns the
-       screen, and this answer may not re-attach a run over it. */
+
     if(gen!==S.pollGen)return;
     if(!d.run_id&&d.interrupted){showInterrupted(d.interrupted);return;}
     if(!d.run_id)return;

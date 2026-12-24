@@ -877,8 +877,6 @@ fn production_detection_trigger_reaches_the_report() {
     app.test_set_sheet(true);
     app.test_request_detection();
     app.test_poll();
-    // Detection now also runs the browser-cookie import on a blocking
-    // thread, so the reply can take longer than the old disk-only scan.
     let mut lines = app.test_rendered_text();
     for _ in 0..200 {
         if lines

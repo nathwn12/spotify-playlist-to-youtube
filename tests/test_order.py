@@ -38,7 +38,7 @@ class Upstream:
         self.appends = []
         self.actions = []
         self.refuse_extra = refuse_extra
-        self.script = [list(s) for s in script]  # complete replies, one per first-page read
+        self.script = [list(s) for s in script]
         self.reads = 0
 
     def __call__(self, req, timeout=None):
@@ -133,7 +133,7 @@ class Order(unittest.TestCase):
 
     def test_a_missing_repeat_copies_the_copy_the_plan_asked_for(self):
         plan = [A, B, A, C]
-        upstream = Upstream([A, B, C])  # the second A was lost
+        upstream = Upstream([A, B, C])
         out = self.converge(upstream, plan)
         assert out["state"] == "done", out
         assert upstream.appends == [A], "the missing second copy was not re-sent"
@@ -142,14 +142,14 @@ class Order(unittest.TestCase):
 
     def test_the_repair_set_is_the_missing_copies_in_plan_order(self):
         plan = [A, B, A, C]
-        upstream = Upstream([A, C])  # B and the second A are absent
+        upstream = Upstream([A, C])
         out = self.converge(upstream, plan)
         assert out["state"] == "done", out
         assert upstream.appends == [B, A], "the repair did not follow plan order"
         assert upstream.playlist == [A, C, B, A]
 
     def test_a_repair_of_a_repeated_copy_is_proved_by_the_copies_it_sent(self):
-        upstream = Upstream([B], script=[[B], [B, A]])  # read 2 is a stale page
+        upstream = Upstream([B], script=[[B], [B, A]])
         out = self.converge(upstream, [A, A, B])
         assert out["state"] == "done", out
         assert upstream.appends == [A, A], "a copy was re-sent off a stale read"

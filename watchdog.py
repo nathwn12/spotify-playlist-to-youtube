@@ -12,19 +12,16 @@ BASE = os.environ.get("SP2YT", "http://127.0.0.1:8787")
 
 
 def get(p: str, timeout: float = 10) -> str:
-    """Fetch one watchdog endpoint path from BASE as decoded text."""
     return urllib.request.urlopen(BASE + p, timeout=timeout).read().decode()
 
 
 def _evidence_advice() -> None:
-    """Advise keeping the log/playlist and looking before any retry."""
     sys.stdout.write("     Check the run's status and the playlist before deciding whether to retry;\n")
     sys.stdout.write("     keep the log and created.json as they are, and do not Reset or delete the\n")
     sys.stdout.write("     playlist.\n")
 
 
 def _unproven_advice(what: str) -> None:
-    """Advise on a failure whose write may already have landed unproven."""
     sys.stdout.write(f"fix: {what}.\n")
     sys.stdout.write("     The log cannot say which request it was, and an add that failed this way may\n")
     sys.stdout.write("     have landed.\n")
@@ -32,7 +29,6 @@ def _unproven_advice(what: str) -> None:
 
 
 def check_once() -> int:
-    """Check the server once; return 0 clean, 1 unreachable, 2 failures seen."""
     try:
         h = json.loads(get("/health"))
         sys.stdout.write(("server: UP" if h.get("ok") else "server: BAD /health") + "\n")

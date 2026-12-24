@@ -44,7 +44,7 @@ def main(argv):
     sys.path.insert(0, ROOT)
     try:
         backend = importlib.import_module("backend")
-    except Exception as e:  # a backend that cannot import is red, never the gate's
+    except Exception as e:
         _fail(f"backend did not import under the scratch root: {type(e).__name__}: {e}")
 
     escaped = {

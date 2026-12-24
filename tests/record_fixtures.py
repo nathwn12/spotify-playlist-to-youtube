@@ -15,7 +15,7 @@ import fixture_lib  # noqa: E402
 
 import backend  # noqa: E402
 
-MAX_SEARCHES = 40  # hard cap; this pass spent two probe searches before recording
+MAX_SEARCHES = 40
 SPACING_S = 0.3
 OUT = fixture_lib.FIXTURE
 

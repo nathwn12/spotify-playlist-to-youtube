@@ -13,7 +13,7 @@ import urllib.error
 import warnings
 from unittest import mock
 
-warnings.filterwarnings("ignore", category=ResourceWarning)  # HTTPError holds a file object
+warnings.filterwarnings("ignore", category=ResourceWarning)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -276,7 +276,7 @@ class FatalMask(unittest.TestCase):
             },
             {
                 "uri": "spotify:track:060b",
-                "title": "Track 060",  # the same song again
+                "title": "Track 060",
                 "artist": "Artist 060",
                 "duration_ms": 180060,
             },
@@ -367,7 +367,7 @@ class FatalMask(unittest.TestCase):
                 f,
             )
         upstream = DeadAfterFirstAppend(held=[vid(1)])
-        snap = self.transfer(upstream, tracks_for(3))  # the source gained a track
+        snap = self.transfer(upstream, tracks_for(3))
 
         assert upstream.creates == 0
         assert upstream.sends == [vid(2)], upstream.sends

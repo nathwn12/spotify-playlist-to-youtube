@@ -274,9 +274,6 @@ fn default_size_keeps_every_control_inside_and_unoverlapped() {
 
 #[test]
 fn small_size_keeps_controls_present_and_unoverlapped() {
-    // Rune fixes the queue at 236px and the sheet at 320px like the egui
-    // panels; below the old egui floor the centre shrinks but controls
-    // must still present without overlap.
     let mut app = app();
     app.test_add(LINK);
     app.test_set_sheet(true);

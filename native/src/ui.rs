@@ -472,10 +472,6 @@ pub fn run() -> Result<(), String> {
     for url in cover_urls {
         app.covers.preload(&url);
     }
-    // Startup background work (cookie check, previews, detection) spawns
-    // in setup(), after the Rune waker is stored in State — replies sent
-    // before that can never wake the UI.
-    // Rune does not load the exe icon itself; app.rc embeds assets/icon.ico as RT_GROUP_ICON id 1 (build.rs compiles it).
     #[cfg(target_os = "windows")]
     rune::set_app_icon_resource(1);
     let spec = AppSpec {

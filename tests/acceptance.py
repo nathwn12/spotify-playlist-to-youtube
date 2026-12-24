@@ -77,7 +77,7 @@ def _state_escapes():
 
 
 class MissingResponse(BaseException):
-    """BaseException on purpose: yt_match must not swallow a fixture gap."""
+    pass
 
 
 def done_counts(added=0, refused=0, skipped=0, unverified=0, duplicate=0, source=None, unique=None):
@@ -327,7 +327,7 @@ def test_scoped_clear():
 def test_reconcile_present_but_refused():
     try:
         vids = [f"VID{i:08d}" for i in range(5)]
-        entries = list(vids)  # read-back holds every requested copy
+        entries = list(vids)
         attempts = {
             0: "STATUS_FAILED",
             1: "STATUS_FAILED",
@@ -357,7 +357,7 @@ def test_reconcile_present_but_refused():
 def test_reconcile_absent_stays_refused():
     try:
         vids = [f"VID{i:08d}" for i in range(5)]
-        entries = vids[:3]  # last two copies never made the read-back
+        entries = vids[:3]
         attempts = {3: "STATUS_FAILED", 4: "STATUS_SUCCEEDED"}
         ledger = backend._reconcile(vids, entries, attempts)
         by = {e["videoId"]: e["outcome"] for e in ledger}
@@ -387,7 +387,7 @@ def test_uncertain_writes_are_never_resent():
         real_sleep = time.sleep
         real_wait = backend._standby_wait
         time.sleep = lambda _s: None
-        backend._standby_wait = lambda _s: None  # the wait between passes is not this check
+        backend._standby_wait = lambda _s: None
 
         class FakeResp:
             def __init__(self, obj):
@@ -411,7 +411,7 @@ def test_uncertain_writes_are_never_resent():
             if "edit_playlist" in url:
                 sends.append(mode["fail"])
                 if mode["fail"] == "timeout":
-                    raise urllib.error.URLError("timed out")  # may have been applied
+                    raise urllib.error.URLError("timed out")
                 if mode["fail"] == "429" and sends.count("429") <= 2:
                     raise urllib.error.HTTPError(url, 429, "Too Many Requests", {}, None)
                 for act in json.loads((req.data or b"{}").decode()).get("actions") or []:

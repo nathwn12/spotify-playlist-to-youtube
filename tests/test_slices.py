@@ -22,7 +22,7 @@ import backend  # noqa: E402
 PLID = "PLsliceTest0001"
 SPOTIFY_URL = "https://open.spotify.com/playlist/" + PLID
 COOKIE = "SID=test-only; HSID=test-only; SAPISID=test-only-value"
-PAGE = 100  # InnerTube musicPlaylistShelfRenderer page size
+PAGE = 100
 SLICE = backend.TRANSFER_SLICE if hasattr(backend, "TRANSFER_SLICE") else 100
 SKIP = "DEDUPE_OPTION_SKIP"
 
@@ -101,9 +101,7 @@ def search_sections(song: int, album="Album A"):
 
 
 class MissingResponse(BaseException):
-    """BaseException on purpose: a request the fake does not know must not be
-    swallowed into a skip - that would make a harness gap look like a match
-    failure."""
+    pass
 
 
 class Resp:
@@ -129,17 +127,17 @@ class Upstream:
     def __init__(self, tracks, broken_from=0, frozen=False):
         self.tracks = tracks
         self.broken_from = broken_from
-        self.frozen = frozen  # a read served from the playlist as of the create
+        self.frozen = frozen
         self.snapshot = None
-        self.playlist = []  # what the playlist really holds, in order
-        self.appends = []  # every id an ACTION_ADD_VIDEO asked for
-        self.actions = []  # every ACTION_ADD_VIDEO entry an edit carried
+        self.playlist = []
+        self.appends = []
+        self.actions = []
         self.creates = 0
-        self.reads = 0  # read bursts (first-page browses)
+        self.reads = 0
         self.pages = 0
         self.searches = {}
         self.watcher = None
-        self.seq = []  # ("add", videoId) / ("read", entries) in call order
+        self.seq = []
         for src in tracks:
             song = song_no(src["title"])
             for q in backend._query_variants(src["title"], src["artist"]):
@@ -356,7 +354,7 @@ class Slices(unittest.TestCase):
 
     def test_a_broken_continuation_stops_the_sends_and_claims_nothing(self):
         rows = source_tracks(300, 0)
-        upstream = Upstream(rows, broken_from=2)  # read 1 = the create's
+        upstream = Upstream(rows, broken_from=2)
         snap = self.transfer(upstream, rows)
 
         assert len(upstream.appends) == 100, (
@@ -413,7 +411,7 @@ class Slices(unittest.TestCase):
     def test_the_repair_is_sent_in_slices_proved_by_their_own_read(self):
         n = 250
         vids = [vid(i) for i in range(1, n + 1)]
-        upstream = Upstream([])  # the playlist holds none of them
+        upstream = Upstream([])
         with mock.patch("urllib.request.urlopen", upstream):
             out = backend._converge(PLID, COOKIE, vids)
 

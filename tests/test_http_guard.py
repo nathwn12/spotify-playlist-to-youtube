@@ -126,9 +126,9 @@ class GuardCase(unittest.TestCase):
             "https://attacker.example",
             "http://127.0.0.1.evil.example",
             "null",
-            "http://127.0.0.1",  # port 80 is not this server
+            "http://127.0.0.1",
             "http://localhost:9999",
-        ):  # some other local server
+        ):
             status, _raw, _ = self.call(
                 "POST", "/api/latch", {"yt_cookie": SYNTH_YT}, origin=origin
             )
@@ -188,7 +188,7 @@ class GuardCase(unittest.TestCase):
 
     def test_reset_reports_a_record_it_could_not_rewrite(self):
         self.write_created({"sid-1": {"yt_id": "PLone", "complete": False}})
-        os.makedirs(backend.CREATEDF + ".tmp")  # the atomic write cannot land
+        os.makedirs(backend.CREATEDF + ".tmp")
         status, raw, _ = self.call("POST", "/api/reset", {"spotify_id": "sid-1"})
         assert status == 500, raw
         body = json.loads(raw)
