@@ -22,3 +22,4 @@ native/*.log
 .worktrees/
 .build/
 .nstack/evidence/
+.tear-failures/
