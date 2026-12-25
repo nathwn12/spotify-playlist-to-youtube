@@ -21,6 +21,7 @@ jobs:
     # Dependabot only. A fork or a human never gets a write token from this job.
     if: github.event.pull_request.user.login == 'dependabot[bot]'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
