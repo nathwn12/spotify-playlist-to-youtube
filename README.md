@@ -6,8 +6,12 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Windows%20x64-blue" alt="platform">
+  <img src="https://img.shields.io/badge/language-Rust-orange" alt="Rust">
+  <img src="https://img.shields.io/github/v/release/nathwn12/spotify-playlist-to-youtube" alt="latest release">
   <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT">
 </p>
+
+**Quick start:** download `sp2yt.exe` from the [latest release](https://github.com/nathwn12/spotify-playlist-to-youtube/releases/latest), run it (More info, then Run anyway — the exe is not code-signed), paste a public Spotify playlist link, connect YouTube Music once with a cookie export, then press Transfer. Full steps under [Install](#install) and [Use it](#use-it) below; build-from-source commands are there too.
 
 <p align="center">
   <img src="assets/app.png" width="460" alt="The sp2yt window: a queued Spotify playlist on the left, its track manifest in the middle, Connect YouTube Music settings on the right, Transfer in the footer" />
@@ -63,9 +67,26 @@ scripts\native-build.ps1
 
 The Rust tests are the gate (store and vault, Spotify reader, YouTube Music client, matcher, transfer engine, UI state machine, all offline); CI runs them in `.github/workflows/native.yml`. The write path is covered by tests against recorded replies, and no live transfer has been run against this build. The legacy Python/WebView app (`backend.py`, `index.html`, `tests\`) stays in the tree as the protocol record with its own gate in `scripts\acceptance.cmd`; it is not what ships. See [docs/PROTOCOL.md](docs/PROTOCOL.md).
 
+## How it works
+
+- The Spotify playlist and the YouTube Music search used for matching are read anonymously — no Spotify login and no API key.
+- Your YouTube Music cookie is used only to write (create, add, read back, set the cover). It is held DPAPI-encrypted and never logged, and sp2yt never signs in itself.
+- Matching follows YouTube's rank order. Every track gets a row with its outcome and reason, the landed count is read back from YouTube Music, and re-running the same playlist resumes instead of duplicating. Playlists over 5,000 tracks split into sequential playlists titled `<name> 1/N`.
+
+## Limits
+
+- Public Spotify playlists only; Windows 10 or 11 on x64. Nothing else to install.
+- A wrong match is still possible — rank order is a heuristic, so spot-check the landed playlist.
+- The cookie export expires; when the saved one goes stale the connect sheet asks for a fresh export.
+- As-is and unverified (see Status below): no live transfer has been run against the current build, so treat the first run as a trial on a playlist you can afford to redo.
+
 ## Status
 
 **Unverified** — as-is, use at your own risk.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
 
 ## Links
 
