@@ -33,6 +33,8 @@ cd spotify-playlist-to-youtube
 cargo build --release --manifest-path native/Cargo.toml
 ```
 
+> **Optional Whizzler build:** `whizzler build --release (run in native/)` — whizzler is a drop-in cargo replacement (same Cargo.toml/lock, per-build revert via `--codegen llvm` or plain cargo).
+
 The exe lands in `native\target\release\sp2yt.exe`. `scripts\native-build.ps1` runs the tests, builds, checks the icon and version resource, probes startup, and copies a hash-checked exe to your Desktop (pass `-NoDesktop` to skip the copy).
 
 ## Use it
