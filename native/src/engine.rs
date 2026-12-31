@@ -816,7 +816,7 @@ impl Engine {
     fn slow_workers(&self) {
         let _ = self
             .search_worker_limit
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
                 let n = n as usize;
                 (n > SEARCH_WORKERS_MIN).then(|| (n - 1) as u64)
             });
@@ -1084,7 +1084,7 @@ impl Engine {
                     .min(query_count as u64) as usize;
                 for (k, (row, stage)) in chunk.iter().enumerate() {
                     let track = &tracks[*row];
-                    let mut reason = None;
+                    let mut reason;
                     match replies.get(k) {
                         Some(Ok(cands)) if cands.is_empty() => {
                             reason = Some(format!("no ytm result for: {}", variants[*row][*stage]));

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use rune::{Env, Runtime};
 use sp2yt::model::{
-    AddReply, AppError, Candidate, Counts, CreateReply, Created, Playlist, PlaylistRead, Privacy,
+    AddReply, Candidate, Counts, CreateReply, Created, Playlist, PlaylistRead, Privacy,
     Result, Row, RunView, Settings, SharedSpotify, SharedStore, SharedYt, SpotifyApi, Store,
     TransferControl, YtApi,
 };
