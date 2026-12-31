@@ -3602,7 +3602,7 @@ impl App {
 mod tests {
     use super::*;
     use crate::model::{
-        AddReply, AppError, Candidate, CreateReply, Created, PlaylistRead, Result, Settings,
+        AddReply, Candidate, CreateReply, Created, PlaylistRead, Result, Settings,
         SharedSpotify, SharedStore, SharedYt, SpotifyApi, Store, Track, YtApi,
     };
     use std::sync::Mutex;

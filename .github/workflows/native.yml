@@ -1,12 +1,5 @@
 name: native
 on:
-  push:
-    branches: [main]
-    paths-ignore:
-      - '**.md'
-      - 'docs/**'
-      - 'LICENSE*'
-      - 'LICENCE*'
   pull_request:
     paths-ignore:
       - '**.md'
