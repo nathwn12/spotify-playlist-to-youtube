@@ -11,7 +11,13 @@
   <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT">
 </p>
 
-**Quick start:** download `sp2yt.exe` from the [latest release](https://github.com/nathwn12/spotify-playlist-to-youtube/releases/latest), run it (More info, then Run anyway — the exe is not code-signed), paste a public Spotify playlist link, connect YouTube Music once with a cookie export, then press Transfer. Full steps under [Install](#install) and [Use it](#use-it) below; build-from-source commands are there too.
+## Quick start
+
+Try it first on a disposable trial playlist you can redo, because no live transfer against this build has been verified yet.
+
+1. Download `sp2yt.exe` from the [latest release](https://github.com/nathwn12/spotify-playlist-to-youtube/releases/latest) and run it — More info, then Run anyway, because the exe is not code-signed and trips SmartScreen. Full steps are under [Install](#install) and [Use it](#use-it) below.
+2. Paste a public Spotify playlist link and press Add (or Enter).
+3. [Connect](#cookie-export) YouTube Music once with a cookie export, then press Transfer and spot-check the landed playlist and its per-track outcomes.
 
 <p align="center">
   <img src="assets/app.png" width="460" alt="The sp2yt window: a queued Spotify playlist on the left, its track manifest in the middle, Connect YouTube Music settings on the right, Transfer in the footer" />
@@ -33,7 +39,7 @@ cd spotify-playlist-to-youtube
 cargo build --release --manifest-path native/Cargo.toml
 ```
 
-> **Optional Whizzler build:** `whizzler build --release (run in native/)` — whizzler is a drop-in cargo replacement (same Cargo.toml/lock, per-build revert via `--codegen llvm` or plain cargo).
+> **Optional Whizzler build:** From native/, `whizzler build --release` — whizzler is a drop-in cargo replacement (same Cargo.toml/lock, per-build revert via `--codegen llvm` or plain cargo).
 
 The exe lands in `native\target\release\sp2yt.exe`. `scripts\native-build.ps1` runs the tests, builds, checks the icon and version resource, probes startup, and copies a hash-checked exe to your Desktop (pass `-NoDesktop` to skip the copy).
 
